@@ -178,20 +178,25 @@ export function buildPdf(company: Company, data: DocumentData) {
       fontStyle: "bold",
       fontSize: data.landscape ? 8 : 9,
     },
-    styles: { ...common.styles, fontSize: data.landscape ? 8 : 9, overflow: "linebreak" },
+    styles: {
+      ...common.styles,
+      fontSize: data.landscape ? 8 : 9,
+      overflow: "linebreak",
+      ...(compact ? { cellPadding: { top: 0.6, bottom: 0.6, left: 1.5, right: 1.5 } } : {}),
+    },
     alternateRowStyles: { fillColor: "#f2f6f9" },
     columnStyles:
       data.title === "Invoice" && data.columns.length === 6
         ? {
-            0: { cellWidth: 9, halign: "center" },
-            1: { cellWidth: 71 },
+            0: { cellWidth: 12, halign: "center", overflow: "visible" },
+            1: { cellWidth: 68 },
             2: { cellWidth: 12, halign: "right" },
             3: { cellWidth: 32, halign: "right" },
             4: { cellWidth: 18, halign: "right" },
             5: { cellWidth: 36, halign: "right" },
           }
         : data.columns[0] === "No."
-          ? { 0: { cellWidth: 9, halign: "center" } }
+          ? { 0: { cellWidth: 12, halign: "center", overflow: "visible" } }
           : {},
     rowPageBreak: "avoid",
   });

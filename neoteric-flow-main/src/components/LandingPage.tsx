@@ -1,3 +1,4 @@
+import { useFeedback } from "@/hooks/use-feedback";
 import { useAuth } from "@/hooks/use-auth";
 import { useState } from "react";
 import {
@@ -19,6 +20,7 @@ export function LandingPage({ onEnter, onAdmin }: { onEnter: () => void; onAdmin
   const [companies] = useState(readCompanies);
   const [selected, setSelected] = useState(companies[0]?.id ?? "");
   const [error, setError] = useState("");
+  useFeedback(error);
   const company = companies.find((c) => c.id === selected);
   return (
     <main className="min-h-screen bg-[#f5f7fb] text-[#16253c]">

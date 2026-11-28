@@ -48,6 +48,8 @@ try {
     );
     if (!existing.length) await admin.query(statement);
   }
+  const resetSchema = await readFile(new URL("../database/email-reset.sql", import.meta.url), "utf8");
+  await admin.query(resetSchema);
   let exists = true;
   try {
     await access(".env.local");

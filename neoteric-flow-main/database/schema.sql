@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS reminder_logs (
 ) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS payments (
  id BIGINT AUTO_INCREMENT PRIMARY KEY, company_id VARCHAR(200) NOT NULL, invoice_id VARCHAR(200) NOT NULL,
- amount DECIMAL(18,2) NOT NULL, recorded_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ amount DECIMAL(18,2) NOT NULL, method VARCHAR(30) NOT NULL DEFAULT 'Unspecified', recorded_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
  FOREIGN KEY(company_id,invoice_id) REFERENCES invoices(company_id,id)
 ) ENGINE=InnoDB;
 CREATE OR REPLACE VIEW stock_balances AS
@@ -80,4 +80,3 @@ CREATE TABLE IF NOT EXISTS app_sessions (
  token_hash CHAR(64) PRIMARY KEY, user_id INT NOT NULL, expires_at DATETIME NOT NULL,
  FOREIGN KEY(user_id) REFERENCES app_users(id), INDEX(expires_at)
 ) ENGINE=InnoDB;
-

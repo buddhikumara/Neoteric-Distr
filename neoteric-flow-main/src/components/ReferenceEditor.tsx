@@ -1,3 +1,4 @@
+import { useFeedback } from "@/hooks/use-feedback";
 import { addReference, renameCategory } from "@/lib/database-client";
 import { useState } from "react";
 import { type Catalog, type References } from "@/lib/catalog";
@@ -15,6 +16,7 @@ export function ReferenceEditor({
   const [category, setCategory] = useState("");
   const [editing, setEditing] = useState<{ name: string; parent: string } | null>(null);
   const [error, setError] = useState("");
+  useFeedback(error);
   const labels: Record<keyof References, string> = {
     categories: "Categories",
     subcategories: "Subcategories",

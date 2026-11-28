@@ -1,6 +1,15 @@
 import { recordStore } from "./storage.ts";
 import { z } from "zod";
 
+export const documentTemplateSchema = z.object({
+  id: z.string().min(1).max(100),
+  name: z.string().trim().min(1, "Enter a template name").max(80),
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
+  documentStyle: z.enum(["Modern", "Classic"]),
+  footer: z.string().max(250),
+  terms: z.string().max(1000),
+});
+
 export const companySchema = z.object({
   id: z.string().min(1),
   code: z.string().trim().min(1).max(30),
@@ -8,6 +17,9 @@ export const companySchema = z.object({
   address: z.string().trim().max(250),
   phone: z.string().max(50),
   email: z.union([z.literal(""), z.string().email()]),
+  invoiceEmailEnabled: z.boolean().optional(),
+  documentTemplates: z.array(documentTemplateSchema).max(50).optional(),
+  selectedTemplateId: z.string().optional(),
   taxNumber: z.string().max(100),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
   logo: z
@@ -104,4 +116,43 @@ export function addDays(date: string, days: number) {
   const d = new Date(`${date}T12:00:00Z`);
   d.setUTCDate(d.getUTCDate() + days);
   return d.toISOString().slice(0, 10);
+}
+
+export function saveDocumentTemplate(company: Company, name: string, updateId?: string): Company {
+  const templates = company.documentTemplates ?? [];
+  if (updateId && !templates.some((template) => template.id === updateId))
+    throw new Error("Template not found.");
+  const template = documentTemplateSchema.parse({
+    id: updateId ?? crypto.randomUUID(),
+    name,
+    color: company.color,
+    documentStyle: company.documentStyle,
+    footer: company.footer,
+    terms: company.terms,
+  });
+  if (
+    templates.some(
+      (entry) =>
+        entry.id !== template.id && entry.name.toLowerCase() === template.name.toLowerCase(),
+    )
+  )
+    throw new Error("A template with this name already exists.");
+  return companySchema.parse({
+    ...company,
+    documentTemplates: [...templates.filter((entry) => entry.id !== template.id), template],
+    selectedTemplateId: template.id,
+  });
+}
+
+export function applyDocumentTemplate(company: Company, id: string): Company {
+  const template = company.documentTemplates?.find((entry) => entry.id === id);
+  if (!template) throw new Error("Template not found.");
+  return {
+    ...company,
+    color: template.color,
+    documentStyle: template.documentStyle,
+    footer: template.footer,
+    terms: template.terms,
+    selectedTemplateId: id,
+  };
 }

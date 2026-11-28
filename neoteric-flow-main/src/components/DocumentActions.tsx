@@ -1,10 +1,22 @@
+import { useFeedback } from "@/hooks/use-feedback";
 import { useState } from "react";
 import { readCompany, type Company } from "@/lib/company";
 import { type DocumentData } from "@/lib/documents";
 import { Action } from "./CatalogUi";
 
-export function DocumentActions({ data, company }: { data: DocumentData; company?: Company }) {
+export function DocumentActions({
+  data,
+  company,
+  printLabel = "Print / Preview",
+  downloadLabel = "Download PDF",
+}: {
+  data: DocumentData;
+  company?: Company;
+  printLabel?: string;
+  downloadLabel?: string;
+}) {
   const [error, setError] = useState("");
+  useFeedback(error);
   const [busy, setBusy] = useState(false);
   const output = async (print: boolean) => {
     if (busy) return;
@@ -36,12 +48,12 @@ export function DocumentActions({ data, company }: { data: DocumentData; company
     }
   };
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="flex flex-nowrap items-center gap-2 [&_button]:shrink-0 [&_button]:whitespace-nowrap">
       <Action secondary disabled={busy} onClick={() => void output(true)}>
-        Print / Preview
+        {printLabel}
       </Action>
       <Action disabled={busy} onClick={() => void output(false)}>
-        {busy ? "Preparing PDF…" : "Download PDF"}
+        {busy ? "Preparing PDF…" : downloadLabel}
       </Action>
       {error && (
         <p role="alert" className="text-sm text-destructive">

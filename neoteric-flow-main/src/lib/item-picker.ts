@@ -41,11 +41,12 @@ function validateAddition(item: Item, quantity: number, warehouse: string) {
     throw new Error("Select an active item from the current warehouse.");
 }
 export function invoicePrice(item: Item, customerType: Invoice["customerType"]) {
+  if (customerType === "Reseller") return item.reseller;
   return customerType === "Wholesale" ? item.wholesale : item.price;
 }
 export function changeInvoiceCustomerType(
   invoice: Invoice,
-  customerType: "Retail" | "Wholesale",
+  customerType: "Retail" | "Wholesale" | "Reseller",
   products: Item[],
 ): Invoice {
   if (invoice.status !== "Draft") throw new Error("Only draft invoices can be edited.");
@@ -65,6 +66,7 @@ export function addInvoiceItem(
   quantity: number,
   invoices: Invoice[],
   products: Item[],
+  allowOrderShortage = false,
 ): Invoice {
   if (invoice.status !== "Draft") throw new Error("Only draft invoices can be edited.");
   validateAddition(item, quantity, invoice.warehouse ?? "Main Warehouse");
@@ -74,13 +76,17 @@ export function addInvoiceItem(
   const remaining = available(item.id, invoices, products) - inGrid;
   if (!Number.isFinite(inGrid))
     throw new Error("Correct the quantities already in the grid before adding another item.");
-  if (quantity > remaining)
+  if (
+    quantity > remaining &&
+    !invoice.allowNegativeStock &&
+    !(allowOrderShortage && invoice.source === "Order Collection")
+  )
     throw new Error(
       `Only ${Math.max(0, remaining)} more ${item.unit} of ${item.name} can be added.`,
     );
   const price = invoicePrice(item, invoice.customerType);
   const match = invoice.lines.find(
-    (l) => l.productId === item.id && l.price === price && l.discount === 0,
+    (l) => l.productId === item.id && l.price === price && l.discount === 0 && !l.notes?.trim(),
   );
   if (match && match.quantity + quantity > 1e6)
     throw new Error("Each invoice line supports at most 1,000,000 units.");

@@ -1,4 +1,6 @@
 import "./lib/error-capture";
+import { canonicalHostingRedirect, normalizeHostingRequest } from "./lib/hosting.server";
+import { saveTrace } from "./lib/save-trace.server";
 
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
@@ -46,7 +48,18 @@ function isH3SwallowedErrorBody(body: string): boolean {
 
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
+    const redirect = canonicalHostingRedirect(request);
+    if (redirect) return redirect;
+    request = normalizeHostingRequest(request);
     try {
+      if (new URL(request.url).pathname === "/api/password-reset") {
+        const { handlePasswordReset } = await import("./lib/password-reset.server");
+        return await handlePasswordReset(request);
+      }
+      if (new URL(request.url).pathname === "/api/notifications") {
+        const { handleNotifications } = await import("./lib/notifications.server");
+        return await handleNotifications(request);
+      }
       if (new URL(request.url).pathname === "/api/users") {
         const { handleUsersRequest } = await import("./lib/users.server.ts");
         return await handleUsersRequest(request);
@@ -56,15 +69,21 @@ export default {
         return await handleAuthRequest(request);
       }
       if (new URL(request.url).pathname === "/api/database") {
-        const { authenticatedUser } = await import("./lib/auth.server");
-        const user = await authenticatedUser(request);
-        if (!user)
-          return Response.json(
-            { error: "Please sign in to continue." },
-            { status: 401, headers: { "Cache-Control": "no-store" } },
-          );
-        const { handleDatabaseRequest } = await import("./lib/database.server");
-        return await handleDatabaseRequest(request, user);
+        const trace = saveTrace(request.method === "POST");
+        try {
+          trace.mark("authenticate");
+          const { authenticatedUser } = await import("./lib/auth.server");
+          const user = await authenticatedUser(request);
+          if (!user)
+            return Response.json(
+              { error: "Please sign in to continue." },
+              { status: 401, headers: { "Cache-Control": "no-store" } },
+            );
+          const { handleDatabaseRequest } = await import("./lib/database.server");
+          return await handleDatabaseRequest(request, user, trace.mark);
+        } finally {
+          trace.finish();
+        }
       }
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);

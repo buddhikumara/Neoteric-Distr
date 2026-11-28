@@ -1,4 +1,6 @@
 import { saveGoodsReceipt } from "@/lib/database-client";
+import { GrnReturns } from "./GrnReturns";
+import { readCatalog } from "@/lib/catalog";
 import { ItemPicker } from "./ItemPicker";
 import { ReceiptItemGrid } from "./DocumentItemGrids";
 import { addReceiptItem } from "@/lib/item-picker";
@@ -157,6 +159,17 @@ export function GoodsReceipts({ create = false }: { create?: boolean }) {
               </Action>
               <Action onClick={() => save(true)}>Post & Receive Stock</Action>
             </div>
+          )}
+          {receipt.status === "Posted" && (
+            <GrnReturns
+              key={receipt.id}
+              receipt={receipt}
+              catalog={catalog}
+              onSaved={(saved) => {
+                setReceipt(saved);
+                setCatalog(readCatalog());
+              }}
+            />
           )}
         </>
       ) : (

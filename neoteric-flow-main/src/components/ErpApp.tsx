@@ -1,4 +1,7 @@
 // @ts-nocheck
+import { Toaster } from "./ui/sonner";
+import { useLayoutMode, type LayoutMode } from "@/hooks/use-layout-mode";
+import { SalesReturns } from "./SalesReturns";
 import { UsersPage } from "./UsersPage";
 import { canManageUsers } from "@/lib/permissions";
 import { AuthProvider } from "./AuthProvider";
@@ -36,6 +39,7 @@ import {
   Menu,
   MessageCircle,
   Moon,
+  Sun,
   MoreHorizontal,
   PackageCheck,
   PackagePlus,
@@ -69,6 +73,7 @@ import { DeliveryNotes } from "./DeliveryNotes";
 import { CatalogPage } from "./CatalogPage";
 import { SuppliersPage } from "./SuppliersPage";
 import { GoodsReceipts } from "./GoodsReceipts";
+import { GrnReturnNotes } from "./GrnReturnNotes";
 import { Customers } from "./Customers";
 import { Reports } from "./Reports";
 import { BusinessDashboard } from "./BusinessDashboard";
@@ -79,6 +84,7 @@ import { SuperAdmin } from "./SuperAdmin";
 
 type IconType = typeof LayoutDashboard;
 type PageKey =
+  | "sales-returns"
   | "dashboard"
   | "items"
   | "add-item"
@@ -86,6 +92,7 @@ type PageKey =
   | "customer-profile"
   | "suppliers"
   | "grns"
+  | "grn-returns"
   | "new-grn"
   | "stock"
   | "transfers"
@@ -110,8 +117,8 @@ const cx = (...parts: Array<string | false | undefined>) => parts.filter(Boolean
 
 const nav: Array<{ section: string; items: Array<{ id: PageKey; label: string; icon: IconType }> }> = [
   { section: "Workspace", items: [{ id: "dashboard", label: "Dashboard", icon: LayoutDashboard }] },
-  { section: "Sales", items: [{ id: "invoices", label: "Invoices", icon: FileText }, { id: "deliveries", label: "Delivery Notes", icon: Truck }] },
-  { section: "Purchasing", items: [{ id: "suppliers", label: "Suppliers", icon: Store }, { id: "grns", label: "GRNs", icon: PackagePlus }] },
+  { section: "Sales", items: [{ id: "sales-returns", label: "Sales returns", icon: Archive }, { id: "invoices", label: "Invoices", icon: FileText }, { id: "deliveries", label: "Delivery Notes", icon: Truck }] },
+  { section: "Purchasing", items: [{ id: "suppliers", label: "Suppliers", icon: Store }, { id: "grns", label: "GRNs", icon: PackagePlus }, { id: "grn-returns", label: "GRN Return Notes", icon: Archive }] },
   { section: "Inventory", items: [{ id: "items", label: "Items", icon: Boxes }, { id: "stock", label: "Stock", icon: Warehouse }, { id: "transfers", label: "Transfers", icon: Archive }] },
   { section: "Customers", items: [{ id: "overdue", label: "Overdue Payments", icon: Bell }, { id: "customers", label: "Customer List", icon: Users }, { id: "ledger", label: "Customer Ledger", icon: ClipboardList }] },
   { section: "Collections", items: [{ id: "supplier-payments", label: "Supplier Payments", icon: Banknote }, { id: "supplier-outstanding", label: "Supplier Outstanding", icon: WalletCards }, { id: "receipts", label: "Receipts", icon: Receipt }, { id: "cheques", label: "Cheques", icon: CreditCard }, { id: "collection-orders", label: "Collection Orders", icon: Banknote }, { id: "collector-mobile", label: "Collector App", icon: Smartphone }] },
@@ -120,6 +127,7 @@ const nav: Array<{ section: string; items: Array<{ id: PageKey; label: string; i
 ];
 
 const labels: Record<PageKey, string> = {
+  "sales-returns": "Sales returns",
   dashboard: "Dashboard",
   items: "Items",
   "add-item": "Add Item",
@@ -127,6 +135,7 @@ const labels: Record<PageKey, string> = {
   "customer-profile": "Customer Profile",
   suppliers: "Suppliers",
   grns: "GRNs",
+  "grn-returns": "GRN Return Notes",
   "new-grn": "New GRN",
   stock: "Stock Overview",
   transfers: "Stock Transfer",
@@ -516,9 +525,18 @@ function Shell({ onHome }: { onHome: () => void }) {
   const [page, setPage] = useState<PageKey>("dashboard");
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
+  const [menuSearch, setMenuSearch] = useState("");
   const [dark, setDark] = useState(false);
+  const { mode, changeMode, mobile } = useLayoutMode();
+
+  const menuGroups = nav.map((group) => ({ ...group, items: group.items.filter((item) =>
+    (item.id === "admin" ? user.role === "super_admin" : ["users", "settings"].includes(item.id) ? canManageUsers(user) : true)
+    && `${group.section} ${item.label}`.toLowerCase().includes(menuSearch.trim().toLowerCase()))
+  })).filter((group) => group.items.length);
 
   const pageContent = useMemo(() => {
+    if (page === "sales-returns") return <SalesReturns />;
+    if (page === "grn-returns") return <GrnReturnNotes />;
     if (page === "dashboard") return <BusinessDashboard go={setPage} />;
     if (page === "items" || page === "add-item") return <CatalogPage key={page} create={page === "add-item"} />;
     if (page === "stock") return <Reports stockPage />;
@@ -558,11 +576,12 @@ function Shell({ onHome }: { onHome: () => void }) {
 
   return (
     <div className={dark ? "dark" : ""}>
-      <div className="min-h-screen bg-background text-foreground">
-        <aside className={cx("fixed inset-y-0 left-0 z-40 flex flex-col border-r border-sidebar-border bg-sidebar transition-all", collapsed ? "w-[72px]" : "w-[250px]", drawer ? "translate-x-0" : "-translate-x-full lg:translate-x-0")}>
-          <div className="flex h-16 items-center justify-between border-b border-sidebar-border px-4">
+      <div data-layout={mobile ? "mobile" : "desktop"} className={cx("min-h-screen bg-background text-foreground", !mobile && "min-w-[1024px]")}>
+        {mobile && drawer && <button aria-label="Close menu" className="fixed inset-0 z-40 bg-black/40" onClick={() => setDrawer(false)} />}
+        <aside className={cx("neoteric-sidebar fixed bottom-0 top-[var(--account-bar-height,48px)] left-0 z-40 flex flex-col transition-all", collapsed ? "w-[72px]" : "w-[272px]", drawer || !mobile ? "translate-x-0" : "-translate-x-full")}>
+          <div className="sidebar-brand flex shrink-0 min-h-20 items-center justify-between gap-2 px-4">
             <Brand compact={collapsed} />
-            {!collapsed && <IconButton icon={PanelLeftClose} label="Collapse sidebar" onClick={() => setCollapsed(true)} />}
+            {!collapsed && <IconButton icon={PanelLeftClose} label="Collapse sidebar" onClick={() => { setCollapsed(true); setMenuSearch(""); }} />}
             {collapsed && (
               <button title="Expand sidebar" onClick={() => setCollapsed(false)} className="absolute -right-3 top-20 grid size-6 place-items-center rounded-full border border-border bg-card">
                 <PanelLeftOpen size={12} />
@@ -570,62 +589,69 @@ function Shell({ onHome }: { onHome: () => void }) {
             )}
           </div>
 
-          <div className="border-b border-sidebar-border p-3">
-            <div className={cx("flex items-center gap-3 rounded-md bg-sidebar-accent p-2", collapsed && "justify-center")}>
-              <CompanyLogo className="size-8" />
-              {!collapsed && (
-                <div className="min-w-0">
-                  <div className="truncate text-xs font-extrabold"><CompanyName /></div>
-                  <div className="truncate text-[10px] uppercase tracking-[0.18em] text-muted-foreground">Company workspace</div>
-                </div>
-              )}
+          {!collapsed && (
+            <div className="px-4 pb-4">
+              <div className="sidebar-workspace mb-4 rounded-2xl border p-3">
+                <div className="mb-2 flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.18em]"><span className="size-1.5 rounded-full bg-amber-300" /> Your workspace</div>
+                <div className="truncate text-sm font-bold"><CompanyName /></div>
+                <div className="mt-1 text-xs text-slate-300">Sales, stock & collections</div>
+              </div>
+              <label className="sidebar-search flex items-center gap-2 rounded-xl border px-3">
+                <Search size={15} className="shrink-0" />
+                <input aria-label="Search menu" placeholder="Find a menu?" value={menuSearch} onChange={(event) => setMenuSearch(event.target.value)} className="h-10 min-w-0 w-full bg-transparent text-xs outline-none placeholder:text-slate-400" />
+                {menuSearch && <button aria-label="Clear menu search" onClick={() => setMenuSearch("")}><X size={14} /></button>}
+              </label>
             </div>
-          </div>
+          )}
 
-          <nav className="flex-1 space-y-5 overflow-y-auto p-3">
-            {nav.map((group) => (
-              <div key={group.section}>
-                {!collapsed && <div className="mb-2 px-2 text-[10px] font-extrabold uppercase tracking-[0.22em] text-muted-foreground">{group.section}</div>}
+          <nav aria-label="Main navigation" className="sidebar-navigation min-h-0 flex-1 space-y-5 overflow-y-auto px-3 pb-5">
+            {menuGroups.map((group) => (
+              <div key={group.section} className="sidebar-group" data-section={group.section}>
+                {!collapsed && <div className="sidebar-section mb-2 flex items-center gap-2 px-3 text-[9px] font-bold uppercase tracking-[0.2em]">{group.section}</div>}
                 <div className="space-y-1">
-                  {group.items.filter(item => item.id === "admin" ? user.role === "super_admin" : ["users", "settings"].includes(item.id) ? canManageUsers(user) : true).map((item) => {
+                  {group.items.map((item) => {
                     const Icon = item.icon;
-                    const active = page === item.id;
+                    const active = page === item.id || (page === "new-invoice" && item.id === "invoices") || (page === "new-grn" && item.id === "grns") || (page === "add-item" && item.id === "items");
                     return (
                       <button
                         key={item.id}
+                        title={item.label}
+                        aria-label={item.label}
+                        aria-current={active ? "page" : undefined}
                         onClick={() => {
                           setPage(item.id);
                           setDrawer(false);
                         }}
                         className={cx(
-                          "flex w-full items-center gap-3 rounded-md px-2.5 py-2 text-left text-sm font-semibold transition",
-                          active ? "bg-primary text-primary-foreground shadow-soft" : "text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground",
+                          "sidebar-link group flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left text-xs font-semibold transition",
+                          active ? "is-active" : "",
                           collapsed && "justify-center px-2",
                         )}
                       >
-                        <Icon size={16} />
-                        {!collapsed && <span>{item.label}</span>}
+                        <span className="sidebar-icon grid size-8 shrink-0 place-items-center rounded-lg"><Icon size={16} /></span>
+                        {!collapsed && <><span className="flex-1">{item.label}</span>{active && <ChevronRight size={14} />}</>}
                       </button>
                     );
                   })}
                 </div>
               </div>
             ))}
+            {!menuGroups.length && <p className="px-3 text-xs text-slate-400">No matching menus.</p>}
           </nav>
 
-          <div className="border-t border-sidebar-border p-3">
-            <button onClick={() => setDark((value) => !value)} className={cx("flex w-full items-center gap-3 rounded-md px-2.5 py-2 text-left text-sm font-semibold text-sidebar-foreground hover:bg-sidebar-accent", collapsed && "justify-center px-2")}>
-              {dark ? <span className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-current text-[10px]">Ã¢Ëœâ‚¬</span> : <Moon size={16} />}
+          <div className="sidebar-footer border-t p-3">
+            <button onClick={() => setDark((value) => !value)} className={cx("flex w-full items-center gap-3 rounded-md px-2.5 py-2 text-left text-sm font-semibold text-slate-300 hover:bg-white/10", collapsed && "justify-center px-2")}>
+              {dark ? <Sun size={16} /> : <Moon size={16} />}
               {!collapsed && <span>{dark ? "Light mode" : "Dark mode"}</span>}
             </button>
           </div>
         </aside>
 
-        <div className={cx("min-h-screen transition-all", collapsed ? "lg:pl-[72px]" : "lg:pl-[250px]")}>
-          <header className="sticky top-12 z-30 border-b border-border bg-background/90 backdrop-blur">
+        <div className={cx("min-h-screen transition-all", !mobile && (collapsed ? "pl-[72px]" : "pl-[272px]"))}>
+          <header className="sticky top-[var(--account-bar-height,48px)] z-30 border-b border-border bg-background/90 backdrop-blur">
             <div className="flex items-center justify-between gap-3 px-4 py-3">
               <div className="flex items-center gap-3">
-                <button onClick={() => setDrawer(true)} className="grid size-9 place-items-center rounded-md border border-border bg-card text-foreground lg:hidden">
+                <button aria-label="Open all functions" onClick={() => { setCollapsed(false); setDrawer(true); }} className={cx("size-11 place-items-center rounded-md border border-border bg-card text-foreground", mobile ? "grid" : "hidden")}>
                   <Menu size={17} />
                 </button>
                 <div className="min-w-0">
@@ -634,7 +660,8 @@ function Shell({ onHome }: { onHome: () => void }) {
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <select aria-label="Display mode" className="h-11 rounded-lg border bg-card px-2 text-xs" value={mode} onChange={(e) => changeMode(e.target.value as LayoutMode)}><option value="auto">Auto view</option><option value="mobile">Mobile app</option><option value="desktop">Full desktop</option></select>
                 {user.role === "super_admin" && <IconButton icon={Building2} label="Back to company landing page" onClick={onHome} />}
                 {canManageUsers(user) && <IconButton icon={Settings} label="Company settings" onClick={() => setPage("settings")} />}
                 {user.role === "super_admin" ? <CompanySwitcher /> : <span className="max-w-48 truncate text-xs font-bold"><CompanyName /></span>}
@@ -642,7 +669,12 @@ function Shell({ onHome }: { onHome: () => void }) {
             </div>
           </header>
 
-          <main className="p-4 md:p-5 xl:p-6">{pageContent}</main>
+          <main className={cx("p-4 md:p-5 xl:p-6", mobile && "mx-auto w-full max-w-xl !pb-28")}>{pageContent}</main>
+          <nav aria-label="Mobile sales navigation" className={cx("fixed inset-x-0 bottom-0 z-30 grid-cols-4 border-t bg-background px-2 pb-[env(safe-area-inset-bottom)]", mobile ? "grid" : "hidden")}>
+            {([
+              ["collector-mobile", "Mobile sales"], ["collection-orders", "Orders"], ["invoices", "Invoices"], ["receipts", "Collections"],
+            ] as const).map(([target, label]) => <button key={target} aria-current={page === target ? "page" : undefined} className={cx("min-h-14 rounded-lg px-1 text-xs font-bold", page === target && "bg-primary/10 text-primary")} onClick={() => setPage(target)}>{label}</button>)}
+          </nav>
         </div>
       </div>
     </div>
@@ -655,4 +687,4 @@ function AuthenticatedApp() {
   return <DatabaseProvider><CompanyProvider>{user.role !== "super_admin" || screen === "workspace" ? <CompanyWorkspace><Shell onHome={() => setScreen("landing")} /></CompanyWorkspace> : screen === "admin" ? <main className="min-h-screen bg-background p-5 text-foreground md:p-10"><SuperAdmin onBack={() => setScreen("landing")} onOpen={() => setScreen("workspace")} /></main> : <LandingPage onEnter={() => setScreen("workspace")} onAdmin={() => setScreen("admin")} />}</CompanyProvider></DatabaseProvider>;
 }
 
-export function ErpApp() { return <AuthProvider><AuthenticatedApp /></AuthProvider>; }
+export function ErpApp() { return <><Toaster position="top-center" closeButton richColors offset="72px" mobileOffset="72px" /><AuthProvider><AuthenticatedApp /></AuthProvider></>; }

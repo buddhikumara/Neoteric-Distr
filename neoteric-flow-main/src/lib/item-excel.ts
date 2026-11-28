@@ -13,6 +13,7 @@ export const fields = [
   "cost",
   "price",
   "wholesale",
+  "reseller",
   "reorder",
   "status",
 ] as const;
@@ -31,7 +32,7 @@ export async function itemWorkbook(items: Item[]) {
   sheet.getRow(1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF173B57" } };
   sheet.views = [{ state: "frozen", ySplit: 1 }];
   for (const field of ["code", "sku", "barcode"]) sheet.getColumn(field).numFmt = "@";
-  for (const field of ["cost", "price", "wholesale"]) sheet.getColumn(field).numFmt = "0.00";
+  for (const field of ["cost", "price", "wholesale", "reseller"]) sheet.getColumn(field).numFmt = "0.00";
   const help = book.addWorksheet("Instructions");
   help.getColumn(1).width = 110;
   [
@@ -81,7 +82,7 @@ export async function parseItemWorkbook(buffer: ArrayBuffer, items: Item[]) {
         code = value;
         return;
       }
-      if (["cost", "price", "wholesale", "reorder"].includes(field)) {
+      if (["cost", "price", "wholesale", "reseller", "reorder"].includes(field)) {
         if (!/^\d+(\.\d+)?$/.test(value)) throw new Error(`Row ${index}: invalid ${field}.`);
         changes[field] = Number(value);
       } else

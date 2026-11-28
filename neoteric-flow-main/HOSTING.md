@@ -1,6 +1,44 @@
 # Hosting and mobile access
 
-Deployment destination is pending the hosting provider and domain. No public deployment has been performed.
+Deployment destination: cPanel Setup Node.js App at https://neoterix.lk. No public deployment has been performed.
+
+## cPanel setup
+
+Use application root `Neoteric`, application URL `neoterix.lk` with an empty path,
+Production mode, and startup file `app.cjs`. Select Node.js 24 when available
+(the locally validated runtime). The CommonJS wrapper imports the built ESM server
+for Passenger. Do not use the placeholder `app.js` shown by cPanel.
+
+The cPanel wrapper enables `CPANEL_HTTPS_PROXY=1`: internal HTTP requests for
+the exact APP_ORIGIN host are normalized to HTTPS before authentication,
+origin checks, and cookie creation. Other hosts remain rejected. Enable
+**Force HTTPS Redirect** for neoterix.lk in cPanel Domains; this startup wrapper
+assumes TLS terminates at the hosting proxy. It does not trust forwarded host headers.
+
+Build locally with `npm ci` and `npm run build`. Upload the complete `.output`
+directory and `app.cjs` into the application root, including hidden files and
+the generated server dependencies. Do not upload local `node_modules`,
+`.env.local`, or database exports. The prebuilt Nitro output includes runtime
+dependencies; it does not require running the source build in cPanel.
+
+Set these environment variables in cPanel before restarting:
+
+```text
+APP_ORIGIN=https://neoterix.lk
+DB_HOST=localhost
+DB_PORT=3306
+DB_NAME=<full cPanel database name, including account prefix>
+DB_USER=<full cPanel database username, including account prefix>
+DB_PASSWORD=<database password>
+```
+
+Use the database host supplied by your provider if it differs from localhost.
+Leave PORT unset unless your provider specifies it; Passenger manages the listener.
+Create a MySQL database and user in cPanel, assign the user to that database,
+and import the application schema/data privately following the migration notes
+below. Then save and restart the Node.js app. Verify HTTPS, login, saving a record,
+and logout on the public domain. A local build/start check cannot validate the
+host's Passenger configuration or its database connection.
 
 ## Application requirements
 

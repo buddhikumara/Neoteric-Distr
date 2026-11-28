@@ -1,3 +1,4 @@
+import { useFeedback } from "@/hooks/use-feedback";
 import {
   createContext,
   useContext,
@@ -22,6 +23,7 @@ const Context = createContext<{ company: Company; companies: Company[] }>({
 export function CompanyProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState({ company: defaultCompany, companies: [defaultCompany] });
   const [error, setError] = useState("");
+  useFeedback(error);
   useEffect(() => {
     const reload = () => {
       try {

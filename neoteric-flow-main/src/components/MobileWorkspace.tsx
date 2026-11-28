@@ -1,3 +1,4 @@
+import { useFeedback } from "@/hooks/use-feedback";
 import { useState } from "react";
 import { readInvoices, totals, money } from "@/lib/invoices";
 import { readCustomers } from "@/lib/customers";
@@ -17,6 +18,7 @@ export function MobileWorkspace({
   const [version, setVersion] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  useFeedback(error);
   const invoices = readInvoices();
   const customers = readCustomers();
   const items = readCatalog().items.filter(
@@ -40,6 +42,7 @@ export function MobileWorkspace({
         <Action secondary onClick={() => go("invoices")}>
           Orders & invoices
         </Action>
+        {user.role !== "viewer" && <Action onClick={() => go("new-invoice")}>New invoice</Action>}
         <Action secondary onClick={() => go("customers")}>
           Customers & balances
         </Action>
@@ -106,6 +109,8 @@ export function MobileWorkspace({
               <dd>{money(item.price)}</dd>
               <dt>Wholesale</dt>
               <dd>{money(item.wholesale)}</dd>
+              <dt>Reseller</dt>
+              <dd>{money(item.reseller)}</dd>
               <dt>Available</dt>
               <dd>
                 {available(item.id, invoices, readCatalog().items)} {item.unit}

@@ -1,7 +1,12 @@
+import { CustomerSelect } from "./CustomerSelect";
 import { InvoiceCheckout } from "./InvoiceCheckout";
+import { useFeedback } from "@/hooks/use-feedback";
 import { ReceiptText } from "lucide-react";
-import { saveInvoice, updateFinalized, reviseInvoice } from "@/lib/database-client";
+import { saveInvoice, updateFinalized, reviseInvoice, cancelOrder } from "@/lib/database-client";
+import { activeCompanyId } from "@/lib/company";
+import { useAuth } from "@/hooks/use-auth";
 import { ItemPicker } from "./ItemPicker";
+import { QuickCustomerDialog } from "./QuickCustomerDialog";
 import { InvoiceItemGrid } from "./DocumentItemGrids";
 import { addInvoiceItem, changeInvoiceCustomerType } from "@/lib/item-picker";
 import { useEffect, useState, type ReactNode } from "react";
@@ -13,6 +18,8 @@ import {
   readInvoices,
   lineTotal,
   totals,
+  validateInvoice,
+  netInvoiceLines,
   type Invoice,
 } from "@/lib/invoices";
 import { readCatalog, seedItems, type Item } from "@/lib/catalog";
@@ -93,6 +100,7 @@ export function Invoices({
   const [current, setCurrent] = useState<Invoice | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  useFeedback(error, notice);
   const [loaded, setLoaded] = useState(false);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("All");
@@ -100,6 +108,14 @@ export function Invoices({
   const [payment, setPayment] = useState("");
   const [voidPending, setVoidPending] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [saveKind, setSaveKind] = useState<"draft" | "confirm">("confirm");
+  const actor = useAuth();
+  const [emailNotice, setEmailNotice] = useState("");
+  useEffect(() => {
+    const listener = (event: Event) => setEmailNotice((event as CustomEvent<string>).detail);
+    window.addEventListener("invoice-email-notice", listener);
+    return () => window.removeEventListener("invoice-email-notice", listener);
+  }, []);
   useEffect(() => {
     try {
       setRecords(readInvoices());
@@ -157,25 +173,43 @@ export function Invoices({
   const change = (patch: Partial<Invoice>) => {
     if (current) applyDraft({ ...current, ...patch });
   };
-  const save = async (confirm: boolean) => {
+  const save = async (confirm: boolean, cashRefund = 0) => {
     if (!current || busy) return;
+    setSaveKind(confirm ? "confirm" : "draft");
     setBusy(true);
-    await run(async () => {
-      const revising = records.some(
-        (record) => record.id === current.id && record.status === "Confirmed",
-      );
-      if (revising && !confirm)
-        throw new Error("Use Confirm invoice to save revisions to a confirmed invoice.");
-      const saved = revising ? await reviseInvoice(current) : await saveInvoice(current, confirm);
-      setCurrent(saved);
-      setRecords(readInvoices());
-      setNotice(
-        confirm
-          ? "Invoice confirmed and saved. Use Print / Save PDF to generate your document."
-          : "Draft saved.",
-      );
-    });
-    setBusy(false);
+    try {
+      await run(async () => {
+        const revising = records.some(
+          (record) => record.id === current.id && record.status === "Confirmed",
+        );
+        if (revising && !confirm)
+          throw new Error("Use Confirm invoice to save revisions to a confirmed invoice.");
+        if (!current.customerId)
+          throw new Error("Select a customer before saving the invoice draft.");
+        if (!current.lines.length)
+          throw new Error("Add at least one item to the grid before saving the invoice draft.");
+        validateInvoice(
+          revising && cashRefund > 0 ? { ...current, paid: current.paid - cashRefund } : current,
+          records,
+          confirm,
+          revising,
+        );
+        const saved = revising
+          ? await reviseInvoice(current, cashRefund)
+          : await saveInvoice(current, confirm);
+        setCurrent(saved);
+        setRecords(readInvoices());
+        setNotice(
+          cashRefund > 0
+            ? `Invoice revised. Cash refund of ${money(cashRefund)} recorded.`
+            : confirm
+              ? "Invoice confirmed and saved. Use Print / Save PDF to generate your document."
+              : `Draft ${saved.number} saved. You can reopen it from Invoices.`,
+        );
+      });
+    } finally {
+      setBusy(false);
+    }
   };
   const visible = records
     .filter(
@@ -209,11 +243,26 @@ export function Invoices({
       "text/csv;charset=utf-8",
     );
   };
+  const [addingCustomer, setAddingCustomer] = useState(false);
   const editable = current?.status === "Draft";
   const customer = customers.find((c) => c.id === current?.customerId);
   const calculated = current ? totals(current) : null;
   return (
     <div className="space-y-5">
+      {addingCustomer && current && editable && actor.role !== "viewer" && (
+        <QuickCustomerDialog
+          onClose={() => setAddingCustomer(false)}
+          onSaved={(customer) => {
+            setCustomers(readCustomers());
+            change({
+              customerId: customer.id,
+              dueDate: addDays(current.date, customer.creditDays),
+            });
+            setAddingCustomer(false);
+            setNotice(`${customer.name} added and selected.`);
+          }}
+        />
+      )}
       <style>{`@media print { body:has(#invoice-document) *:has(#invoice-document) { display: block !important; position: static !important; min-height: 0 !important; height: auto !important; margin: 0 !important; padding: 0 !important; transform: none !important; overflow: visible !important; } body:has(#invoice-document) > :not(:has(#invoice-document)), body *:has(#invoice-document) > :not(:has(#invoice-document)):not(#invoice-document) { display: none !important; } #invoice-document { width: 100%; margin: 0; padding: 0; color: black; background: white; border: 0; box-shadow: none; } #invoice-document * { color: black !important; } #invoice-document table { width: 100%; border-collapse: collapse; } #invoice-document th, #invoice-document td { padding: 8px; border-bottom: 1px solid #ddd; } #invoice-document tr { break-inside: avoid; } @page { size: A4; margin: 10mm; } }`}</style>
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-border bg-gradient-to-br from-card to-muted/60 p-6">
         <div>
@@ -303,7 +352,40 @@ export function Invoices({
               Export CSV
             </Button>
           </div>
-          <div className="overflow-x-auto rounded-lg border border-border bg-card">
+          <div className="space-y-3 md:hidden">
+            {visible.map((invoice) => (
+              <article key={invoice.id} className="space-y-3 rounded-xl border bg-card p-4">
+                <div className="flex justify-between gap-3">
+                  <strong>{invoice.number}</strong>
+                  <span className="text-sm">
+                    {invoice.status === "Void" ? "Cancelled" : invoice.status}
+                  </span>
+                </div>
+                <p>{customers.find((customer) => customer.id === invoice.customerId)?.name}</p>
+                <p className="text-sm text-muted-foreground">
+                  {invoice.date} · Due {invoice.dueDate}
+                </p>
+                <div className="flex justify-between">
+                  <span>Total {money(totals(invoice).total)}</span>
+                  <strong>
+                    {invoice.status === "Confirmed" ? `Due ${money(totals(invoice).balance)}` : ""}
+                  </strong>
+                </div>
+                <Button
+                  onClick={() => {
+                    setCurrent(invoice);
+                    setPayment("");
+                    setVoidPending(false);
+                    setNotice("");
+                  }}
+                >
+                  {invoice.status === "Draft" ? "Open order" : "View invoice / collect payment"}
+                </Button>
+              </article>
+            ))}
+            {!visible.length && <p>No invoices match your search.</p>}
+          </div>
+          <div className="hidden overflow-x-auto rounded-lg border border-border bg-card md:block">
             <table className="w-full text-left text-sm">
               <thead>
                 <tr>
@@ -366,6 +448,82 @@ export function Invoices({
         </>
       ) : (
         <>
+          {emailNotice && (
+            <p role="status" className="rounded-xl border p-3 text-sm">
+              {emailNotice}
+            </p>
+          )}
+          {current.status === "Confirmed" && actor.role !== "viewer" && (
+            <Button
+              disabled={busy}
+              onClick={() =>
+                void run(async () => {
+                  setBusy(true);
+                  try {
+                    const response = await fetch("/api/notifications", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json", "X-Neoteric-Request": "1" },
+                      body: JSON.stringify({ companyId: activeCompanyId(), invoiceId: current.id }),
+                      signal: AbortSignal.timeout(35000),
+                    });
+                    const data = await response.json();
+                    if (!response.ok) throw new Error(data.error);
+                    setEmailNotice(data.message);
+                  } finally {
+                    setBusy(false);
+                  }
+                })
+              }
+            >
+              Email invoice
+            </Button>
+          )}
+          {current.status === "Draft" &&
+            records.some((record) => record.id === current.id) &&
+            actor.role !== "viewer" && (
+              <Button
+                disabled={busy}
+                onClick={() => {
+                  const reason = window.prompt("Reason for cancelling this saved order:");
+                  if (!reason?.trim()) return;
+                  void run(async () => {
+                    setBusy(true);
+                    try {
+                      const cancelled = await cancelOrder(current.id, reason);
+                      setCurrent(cancelled);
+                      setRecords(readInvoices());
+                      setNotice("Order cancelled.");
+                    } finally {
+                      setBusy(false);
+                    }
+                  });
+                }}
+              >
+                Cancel order
+              </Button>
+            )}
+          {current.cancellation && (
+            <p className="rounded-xl border p-3">Cancelled: {current.cancellation.reason}</p>
+          )}
+          {!!current.revisionRefunds?.length && (
+            <div className="rounded-xl border p-3 text-sm">
+              <p className="font-bold">Invoice revision cash refunds</p>
+              {current.revisionRefunds.map((refund) => (
+                <p key={refund.id}>
+                  {new Date(refund.at).toLocaleString("en-LK", { timeZone: "Asia/Colombo" })}
+                  {" — "}
+                  {money(refund.amount)} cash refunded
+                </p>
+              ))}
+            </div>
+          )}
+          {!!current.returns?.length && (
+            <p className="rounded-xl border p-3 text-sm">
+              This invoice has {current.returns.length} return(s). Displayed quantities and totals
+              are adjusted for returns. View Sales returns for reasons, refunds and damaged
+              quantities.
+            </p>
+          )}
           {editable && (
             <div className="space-y-6">
               <div className="grid gap-4 rounded-2xl border border-border bg-card p-5 md:grid-cols-3 sm:p-6">
@@ -402,32 +560,25 @@ export function Invoices({
                   />
                 </Field>
                 <Field label="Customer">
-                  <select
-                    className={inputClass}
+                  <CustomerSelect
+                    customers={customers}
                     value={current.customerId}
-                    onChange={(e) =>
-                      change({
-                        customerId: e.target.value,
-                        ...(current.date
-                          ? {
-                              dueDate: addDays(
-                                current.date,
-                                customers.find((c) => c.id === e.target.value)?.creditDays ?? 0,
-                              ),
-                            }
-                          : {}),
-                      })
+                    onChange={(id) => change({
+                      customerId: id,
+                      ...(current.date ? { dueDate: addDays(current.date, customers.find((c) => c.id === id)?.creditDays ?? 0) } : {}),
+                    })}
+                  />
+                  <Button
+                    disabled={
+                      busy ||
+                      records.some(
+                        (record) => record.id === current.id && record.status === "Confirmed",
+                      )
                     }
+                    onClick={() => setAddingCustomer(true)}
                   >
-                    <option value="">Select customer</option>
-                    {customers
-                      .filter((c) => c.status === "Active" || c.id === current.customerId)
-                      .map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name}
-                        </option>
-                      ))}
-                  </select>
+                    Add customer
+                  </Button>
                 </Field>
                 <Field label="Customer type">
                   <select
@@ -438,7 +589,7 @@ export function Invoices({
                         applyDraft(
                           changeInvoiceCustomerType(
                             current,
-                            e.target.value as "Retail" | "Wholesale",
+                            e.target.value as "Retail" | "Wholesale" | "Reseller",
                             products,
                           ),
                         ),
@@ -447,6 +598,7 @@ export function Invoices({
                   >
                     <option value="Retail">Retail</option>
                     <option value="Wholesale">Wholesale</option>
+                    <option value="Reseller">Reseller</option>
                   </select>
                   <span className="block font-normal text-muted-foreground">
                     Changing type updates all item prices to the selected rate.
@@ -478,17 +630,14 @@ export function Invoices({
                 customerType={current.customerType ?? "Retail"}
                 warehouse={current.warehouse ?? "Main Warehouse"}
                 availableQuantity={(p) =>
-                  Math.max(
-                    0,
-                    available(
-                      p.id,
-                      records.filter((record) => record.id !== current.id),
-                      products,
-                    ) -
-                      current.lines
-                        .filter((l) => l.productId === p.id)
-                        .reduce((n, l) => n + l.quantity, 0),
-                  )
+                  available(
+                    p.id,
+                    records.filter((record) => record.id !== current.id),
+                    products,
+                  ) -
+                  current.lines
+                    .filter((l) => l.productId === p.id)
+                    .reduce((n, l) => n + l.quantity, 0)
                 }
                 onAdd={(item, quantity) =>
                   applyDraft(
@@ -502,6 +651,39 @@ export function Invoices({
                   )
                 }
               />
+              <label className="flex items-start gap-2 rounded-xl border p-3 text-sm">
+                <input
+                  type="checkbox"
+                  className="mt-1"
+                  checked={current.allowNegativeStock ?? false}
+                  disabled={busy}
+                  onChange={(event) => change({ allowNegativeStock: event.target.checked })}
+                />
+                <span>
+                  <strong>Proceed anyway with insufficient stock</strong>
+                  <br />
+                  Allows adding zero-stock items and confirming this invoice with a negative stock
+                  balance.
+                </span>
+              </label>
+              {products
+                .filter((product) => current.lines.some((line) => line.productId === product.id))
+                .map((product) => {
+                  const stock = available(
+                    product.id,
+                    records.filter((record) => record.id !== current.id),
+                    products,
+                  );
+                  const required = current.lines
+                    .filter((line) => line.productId === product.id)
+                    .reduce((sum, line) => sum + line.quantity, 0);
+                  return required > stock ? (
+                    <p key={product.id} role="status" className="text-sm text-destructive">
+                      {product.code} — {product.name}: available {stock}, required {required}. Stock
+                      after confirmation: {stock - required}.
+                    </p>
+                  ) : null;
+                })}
               <InvoiceItemGrid invoice={current} items={products} onChange={applyDraft} />
               <InvoiceCheckout
                 invoice={current}
@@ -511,7 +693,21 @@ export function Invoices({
                 onChange={change}
                 onSave={save}
                 busy={busy || !loaded}
+                saveKind={saveKind}
               />
+              {error && (
+                <p
+                  role="alert"
+                  className="rounded-lg bg-destructive/10 p-3 text-sm text-destructive"
+                >
+                  {error}
+                </p>
+              )}
+              {notice && (
+                <p role="status" className="rounded-lg bg-primary/10 p-3 text-sm">
+                  {notice}
+                </p>
+              )}
             </div>
           )}
           {!editable && (
@@ -662,7 +858,7 @@ export function Invoices({
                     </tr>
                   </thead>
                   <tbody>
-                    {current.lines.map((l) => (
+                    {netInvoiceLines(current).map((l) => (
                       <tr key={l.id}>
                         <td className="border-b border-border p-2">
                           {current.status !== "Draft" && l.productName

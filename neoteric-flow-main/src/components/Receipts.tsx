@@ -1,3 +1,4 @@
+import { useFeedback } from "@/hooks/use-feedback";
 import { useState } from "react";
 import { readInvoices, totals, money, paymentMethods, type ReceiptEntry } from "@/lib/invoices";
 import { readCustomers } from "@/lib/customers";
@@ -14,6 +15,7 @@ export function Receipts({ chequesOnly = false }: { chequesOnly?: boolean }) {
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  useFeedback(error, notice);
   const [busy, setBusy] = useState(false);
   const fresh = (): ReceiptEntry => ({
     id: crypto.randomUUID(),

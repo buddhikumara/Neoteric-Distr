@@ -1,3 +1,4 @@
+import { useFeedback } from "@/hooks/use-feedback";
 import { useEffect, useState } from "react";
 import { Plus, Search, ShieldCheck, Users, Pencil, X } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
@@ -38,6 +39,7 @@ export function UsersPage() {
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  useFeedback(error, notice);
   const [busy, setBusy] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const roles = (Object.keys(roleLabels) as Role[]).filter(

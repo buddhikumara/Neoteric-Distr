@@ -1,4 +1,7 @@
 import { ItemBulkUpdate } from "./ItemBulkUpdate";
+import { QuickItemDialog } from "./QuickItemDialog";
+import { useAuth } from "@/hooks/use-auth";
+import { ItemMovementReport } from "./ItemMovementReport";
 import { saveItem } from "@/lib/database-client";
 import { ReferenceEditor } from "./ReferenceEditor";
 import { useCatalog } from "@/hooks/use-catalog";
@@ -69,6 +72,7 @@ function fresh(catalog: Catalog): Item {
     cost: 0,
     price: 0,
     wholesale: 0,
+    reseller: 0,
     stock: 0,
     reorder: 10,
     status: "Active",
@@ -85,6 +89,8 @@ export function CatalogPage({
 }) {
   const { catalog, setCatalog, invoices, error, setError, notice, setNotice, run } = useCatalog();
   const [item, setItem] = useState<Item | null>(null);
+  const [quickItem, setQuickItem] = useState<Item | null>(null);
+  const writable = useAuth().role !== "viewer";
   const [detail, setDetail] = useState<Item | null>(null);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("");
@@ -161,6 +167,18 @@ export function CatalogPage({
   };
   return (
     <div className="space-y-5 animate-enter">
+      {quickItem && writable && (
+        <QuickItemDialog
+          key={quickItem.id}
+          item={quickItem}
+          onClose={() => setQuickItem(null)}
+          onSaved={(data) => {
+            setCatalog(data);
+            setQuickItem(null);
+            setNotice("Item updated.");
+          }}
+        />
+      )}
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <div className="mb-1 text-[10px] font-extrabold uppercase tracking-[.2em] text-muted-foreground">
@@ -370,6 +388,7 @@ export function CatalogPage({
                       ["cost", "Cost price (LKR)"],
                       ["price", "Retail price (LKR)"],
                       ["wholesale", "Wholesale price (LKR)"],
+                      ["reseller", "Reseller price (LKR)"],
                       ["stock", editingExisting ? "Stock before sales" : "Opening stock"],
                       ["reorder", "Reorder level"],
                     ] as const
@@ -438,6 +457,12 @@ export function CatalogPage({
             </Action>
           </Panel>
           <div className="space-y-5">
+            <ItemMovementReport
+              key={detail.id}
+              catalog={catalog}
+              invoices={invoices}
+              itemId={detail.id}
+            />
             <Panel title="Product details">
               <p className="whitespace-pre-wrap text-sm text-muted-foreground">
                 {detail.description || "No description added."}
@@ -455,6 +480,7 @@ export function CatalogPage({
                   ["Warranty", detail.warranty || "—"],
                   ["Retail price", money(detail.price)],
                   ["Wholesale price", money(detail.wholesale)],
+                  ["Reseller price", money(detail.reseller)],
                   ["Cost price", money(detail.cost)],
                   ["Available stock", `${quantity(detail)} ${detail.unit}`],
                   ["Reorder level", detail.reorder],
@@ -590,6 +616,7 @@ export function CatalogPage({
                         "Cost",
                         "Retail",
                         "Wholesale",
+                        "Reseller",
                         "Available",
                         "Reorder",
                         "Status",
@@ -607,6 +634,7 @@ export function CatalogPage({
                         p.cost,
                         p.price,
                         p.wholesale,
+                        p.reseller,
                         quantity(p),
                         p.reorder,
                         p.status,
@@ -677,7 +705,12 @@ export function CatalogPage({
                     <p className="truncate text-xs text-muted-foreground">
                       {catalog.suppliers.find((s) => s.id === p.supplierId)?.name}
                     </p>
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2">
+                      {writable && (
+                        <Action secondary onClick={() => setQuickItem(p)}>
+                          Quick edit
+                        </Action>
+                      )}
                       <Action secondary onClick={() => setDetail(p)}>
                         View details
                       </Action>
@@ -753,6 +786,11 @@ export function CatalogPage({
                           <Status warning={stockLabel(p) !== "In stock"}>{stockLabel(p)}</Status>
                         </td>
                         <td>
+                          {writable && (
+                            <Action secondary onClick={() => setQuickItem(p)}>
+                              Quick edit
+                            </Action>
+                          )}
                           <Action secondary onClick={() => setDetail(p)}>
                             View / edit
                           </Action>

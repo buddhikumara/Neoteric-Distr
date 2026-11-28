@@ -1,3 +1,4 @@
+import { useFeedback } from "@/hooks/use-feedback";
 import { useAuth } from "@/hooks/use-auth";
 import { useEffect, useState, type ReactNode } from "react";
 import { browserRecords, connectDatabase, importBrowserRecords } from "@/lib/database-client";
@@ -5,6 +6,7 @@ export function DatabaseProvider({ children }: { children: ReactNode }) {
   const user = useAuth();
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
+  useFeedback(error);
   const [legacy, setLegacy] = useState(false);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -21,7 +23,11 @@ export function DatabaseProvider({ children }: { children: ReactNode }) {
         }
         setReady(true);
       })
-      .catch((e) => setError(e.message));
+      .catch((e) =>
+        setError(
+          `You are signed in, but company records could not load. ${e instanceof Error ? e.message : "Please retry the connection."}`,
+        ),
+      );
   }, [user.role]);
   if (!ready)
     return (

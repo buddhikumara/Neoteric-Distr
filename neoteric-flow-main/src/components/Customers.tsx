@@ -18,6 +18,7 @@ export function Customers({ overdueOnly = false }: { overdueOnly?: boolean }) {
   const [onlyOverdue, setOnlyOverdue] = useState(overdueOnly);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [draft, setDraft] = useState<{ to: string; subject: string; body: string } | null>(null);
   const [logs, setLogs] = useState<ReturnType<typeof readReminderLog>>([]);
@@ -32,12 +33,16 @@ export function Customers({ overdueOnly = false }: { overdueOnly?: boolean }) {
     }
   }, []);
   const run = async (fn: () => void | Promise<void>) => {
+    if (busy) return;
+    setBusy(true);
     try {
       setError("");
       setNotice("");
       await fn();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Unable to update customer.");
+    } finally {
+      setBusy(false);
     }
   };
   const customer = customers.find((c) => c.id === selected);
@@ -249,7 +254,9 @@ export function Customers({ overdueOnly = false }: { overdueOnly?: boolean }) {
             <Action secondary onClick={() => setEditing(null)}>
               Cancel
             </Action>
-            <Action type="submit">Save Customer</Action>
+            <Action type="submit" disabled={busy}>
+              {busy ? "Saving…" : "Save Customer"}
+            </Action>
           </div>
         </form>
       ) : customer && balance ? (

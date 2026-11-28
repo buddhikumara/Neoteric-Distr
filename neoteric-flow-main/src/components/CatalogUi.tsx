@@ -1,4 +1,5 @@
 import { type ReactNode, type InputHTMLAttributes } from "react";
+import { useFeedback } from "@/hooks/use-feedback";
 
 export const control =
   "h-10 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/10 disabled:opacity-60";
@@ -129,6 +130,7 @@ export function Status({ children, warning = false }: { children: ReactNode; war
   );
 }
 export function Feedback({ error, notice }: { error: string; notice: string }) {
+  useFeedback(error, notice);
   return (
     <>
       {error && (

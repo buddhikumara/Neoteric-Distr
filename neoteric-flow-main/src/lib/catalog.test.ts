@@ -249,3 +249,19 @@ test("bulk updates preserve stock and roll back every row if one row fails", () 
   );
   assert.equal(readCatalog().items.find((item) => item.id === items[0]!.id)?.price, 3000);
 });
+
+
+test("reseller prices persist, validate and support older catalog records", () => {
+  const legacy = defaultCatalog();
+  const raw = JSON.parse(JSON.stringify(legacy));
+  delete raw.items[0].reseller;
+  localStorage.setItem(catalogKey, JSON.stringify(raw));
+  assert.equal(readCatalog().items[0]!.reseller, 0);
+  const item = product({ reseller: 1250.50 });
+  saveItem(item);
+  assert.equal(readCatalog().items.find((entry) => entry.id === item.id)?.reseller, 1250.50);
+  bulkUpdateItems([{ code: item.code, changes: { reseller: 1100.25 } }]);
+  assert.equal(readCatalog().items.find((entry) => entry.id === item.id)?.reseller, 1100.25);
+  assert.throws(() => saveItem({ ...item, reseller: -1 }));
+  assert.throws(() => saveItem({ ...item, reseller: 1.234 }));
+});

@@ -291,6 +291,247 @@ try {
   assert.equal(denied.status, 403);
   const ok = await handleDatabaseRequest(new Request("http://localhost:8080/api/database"));
   assert.equal(ok.status, 200);
+  await command("saveInvoice", [
+    { ...invoice, id: "cancel-draft", paid: 0, source: "Order Collection" },
+    false,
+  ]);
+  const cancelRequest = new Request("http://localhost:8080/api/database", {
+    method: "POST",
+    headers: {
+      origin: "http://localhost:8080",
+      "content-type": "application/json",
+      "x-neoteric-request": "1",
+    },
+    body: JSON.stringify({
+      command: "cancelOrder",
+      args: ["cancel-draft", "Duplicate order"],
+      companyId,
+      revision: state.revision,
+    }),
+  });
+  const cancelResponse = await handleDatabaseRequest(cancelRequest);
+  const cancelBody = await cancelResponse.json();
+  assert.equal(cancelResponse.status, 200, JSON.stringify(cancelBody));
+  assert.equal(cancelBody.result.status, "Void");
+  const afterCancel = await databaseOperation();
+  const cancelled = JSON.parse(afterCancel.data[`neoteric-invoices-v1:${companyId}`]!).find(
+    (entry: { id: string }) => entry.id === "cancel-draft",
+  );
+  assert.equal(cancelled.cancellation.reason, "Duplicate order");
+  const stages: string[] = [];
+  const confirmation = await handleDatabaseRequest(
+    new Request("http://localhost:8080/api/database", {
+      method: "POST",
+      headers: {
+        origin: "http://localhost:8080",
+        "content-type": "application/json",
+        "x-neoteric-request": "1",
+      },
+      body: JSON.stringify({
+        command: "saveInvoice",
+        companyId,
+        revision: afterCancel.revision,
+        args: [
+          {
+            ...invoice,
+            id: "http-confirm",
+            paid: 0,
+            billDiscount: 0,
+            lines: [{ ...invoice.lines[0], quantity: 1 }],
+          },
+          true,
+        ],
+      }),
+    }),
+    undefined,
+    (stage) => stages.push(stage),
+  );
+  const confirmedBody = await confirmation.json();
+  assert.equal(confirmation.status, 200, JSON.stringify(confirmedBody));
+  assert.equal(confirmedBody.result.status, "Confirmed");
+  assert.ok(stages.includes("committed") && stages.includes("response-ready"));
+  assert.ok(
+    !stages.includes("invoice-email"),
+    "Disabled invoice email must not acquire another database connection",
+  );
+  state = await databaseOperation();
+  const [beforeReturnStock] = await pool.execute<RowDataPacket[]>(
+    "SELECT available FROM stock_balances WHERE company_id=? AND item_id=?",
+    [companyId, item.id],
+  );
+  await command("recordSalesReturn", [
+    saved.id,
+    {
+      id: "return-good",
+      date: "2026-09-11",
+      reason: "Sellable return",
+      refundMethod: "Cash",
+      lines: [{ lineId: "line1", quantity: 2, restock: true }],
+    },
+  ]);
+  await command("recordSalesReturn", [
+    saved.id,
+    {
+      id: "return-damaged",
+      date: "2026-09-11",
+      reason: "Damaged return",
+      refundMethod: "Cash",
+      lines: [{ lineId: "line1", quantity: 3, restock: false }],
+    },
+  ]);
+  const [afterReturnStock] = await pool.execute<RowDataPacket[]>(
+    "SELECT available FROM stock_balances WHERE company_id=? AND item_id=?",
+    [companyId, item.id],
+  );
+  assert.equal(Number(afterReturnStock[0]!.available), Number(beforeReturnStock[0]!.available) + 2);
+  const [refundLedger] = await pool.execute<RowDataPacket[]>(
+    "SELECT SUM(amount) AS paid FROM payments WHERE company_id=? AND invoice_id=?",
+    [companyId, saved.id],
+  );
+  assert.equal(Number(refundLedger[0]!.paid), 0);
+  const returnedInvoice = JSON.parse(state.data[`neoteric-invoices-v1:${companyId}`]!).find(
+    (i: { id: string }) => i.id === saved.id,
+  );
+  assert.equal(returnedInvoice.returns.length, 2);
+  assert.equal(returnedInvoice.lines[0].quantity, 5);
+  await assert.rejects(
+    () =>
+      command("recordSalesReturn", [
+        saved.id,
+        {
+          id: "return-extra",
+          date: "2026-09-11",
+          reason: "Duplicate",
+          refundMethod: "Cash",
+          lines: [{ lineId: "line1", quantity: 1 }],
+        },
+      ]),
+    /exceeds/,
+  );
+  await command("saveInvoice", [
+    {
+      ...invoice,
+      id: "large-draft",
+      paid: 0,
+      lines: Array.from({ length: 205 }, (_, index) => ({
+        ...invoice.lines[0],
+        id: `batch-${index}`,
+        quantity: 1,
+      })),
+    },
+    false,
+  ]);
+  const [batchLines] = await pool.execute<RowDataPacket[]>(
+    "SELECT position,quantity FROM invoice_items WHERE company_id=? AND document_id=? ORDER BY position",
+    [companyId, "large-draft"],
+  );
+  assert.equal(batchLines.length, 205);
+  assert.equal(batchLines[204]!.position, 204);
+  await command("saveInvoice", [
+    {
+      ...invoice,
+      id: "large-draft",
+      paid: 0,
+      lines: [{ ...invoice.lines[0], id: "replacement", quantity: 1 }],
+    },
+    false,
+  ]);
+  const [replacedLines] = await pool.execute<RowDataPacket[]>(
+    "SELECT position FROM invoice_items WHERE company_id=? AND document_id=?",
+    [companyId, "large-draft"],
+  );
+  assert.equal(replacedLines.length, 1);
+  const grnReturn = {
+    id: "grn-return",
+    date: "2026-09-13",
+    reason: "Supplier return",
+    lines: [{ lineId: "grn-line", quantity: 1 }],
+  };
+  await command("recordGrnReturn", [receipt.id, grnReturn]);
+  const reloadedReturn = await databaseOperation();
+  const returnReceipt = JSON.parse(
+    reloadedReturn.data[`neoteric-catalog-v1:${companyId}`]!,
+  ).receipts.find((r: { id: string }) => r.id === receipt.id);
+  assert.equal(returnReceipt.returns[0].number, "GRNR-2026-001");
+  const [stockAfterGrnReturn] = await pool.execute<RowDataPacket[]>(
+    "SELECT available FROM stock_balances WHERE company_id=? AND item_id=?",
+    [companyId, item.id],
+  );
+  assert.equal(
+    Number(stockAfterGrnReturn[0]!.available),
+    Number(afterReturnStock[0]!.available) - 1,
+  );
+  await assert.rejects(() => command("recordGrnReturn", [receipt.id, grnReturn]), /already/);
+  // Independent devices may submit new invoices from the same starting revision.
+  const mobileRevision = state.revision;
+  const mobileDraft = {
+    ...invoice,
+    id: "mobile-new",
+    paid: 0,
+    lines: [{ ...invoice.lines[0], quantity: 1 }],
+  };
+  const otherDraft = { ...mobileDraft, id: "browser-new" };
+  const newDevices = await Promise.all([
+    databaseOperation({
+      command: "saveInvoice",
+      args: [mobileDraft, false],
+      companyId,
+      revision: mobileRevision,
+    }),
+    databaseOperation({
+      command: "saveInvoice",
+      args: [otherDraft, false],
+      companyId,
+      revision: mobileRevision,
+    }),
+  ]);
+  assert.notEqual(
+    (newDevices[0].result as { number: string }).number,
+    (newDevices[1].result as { number: string }).number,
+  );
+  await assert.rejects(
+    () =>
+      databaseOperation({
+        command: "saveInvoice",
+        args: [mobileDraft, false],
+        companyId,
+        revision: mobileRevision,
+      }),
+    /another session/,
+  );
+  state = await databaseOperation();
+  const compactRequest = (id: string, revision: number) =>
+    handleDatabaseRequest(
+      new Request("http://localhost:8080/api/database", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:8080",
+          "content-type": "application/json",
+          "x-neoteric-request": "1",
+        },
+        body: JSON.stringify({
+          command: "saveInvoice",
+          args: [{ ...mobileDraft, id }, false],
+          companyId,
+          revision,
+          responseMode: "changes",
+        }),
+      }),
+    );
+  const compact = await compactRequest("compact-new", state.revision);
+  assert.equal(compact.status, 200);
+  const compactBody = await compact.json();
+  assert.equal(compactBody.partial, true);
+  assert.deepEqual(Object.keys(compactBody.data), [`neoteric-invoices-v1:${companyId}`]);
+  const staleNew = await compactRequest("stale-compact-new", state.revision);
+  const staleBody = await staleNew.json();
+  assert.equal(staleNew.status, 200);
+  assert.equal(
+    staleBody.partial,
+    false,
+    "Stale devices receive a full snapshot, including other users' changes",
+  );
+  assert.ok(staleBody.data[`neoteric-catalog-v1:${companyId}`]);
   console.log(
     "PASS: relational saves/reloads, category rename, invoice concurrency, stock protection, GRN posting once, payment ledger, rollback and request-origin protection.",
   );

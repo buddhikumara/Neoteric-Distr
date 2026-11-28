@@ -1,3 +1,4 @@
+import { useFeedback } from "@/hooks/use-feedback";
 import { useState } from "react";
 import { type Catalog, bulkItemPatchSchema } from "@/lib/catalog";
 import { bulkUpdateItems } from "@/lib/database-client";
@@ -14,6 +15,7 @@ export function ItemBulkUpdate({
   const [patches, setPatches] = useState<ReturnType<typeof bulkItemPatchSchema.parse>[]>([]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  useFeedback(error, notice);
   const [busy, setBusy] = useState(false);
   const run = async (action: () => Promise<void>) => {
     setBusy(true);

@@ -15,7 +15,7 @@ import {
   changeInvoiceCustomerType,
 } from "./item-picker.ts";
 import { readInvoices, saveInvoice, totals, type Invoice } from "./invoices.ts";
-import { invoiceDocument, receiptDocument } from "./documents.ts";
+import { invoiceDocument, receiptDocument, loadingChecklistDocument } from "./documents.ts";
 
 const values = new Map<string, string>();
 Object.defineProperty(globalThis, "localStorage", {
@@ -87,6 +87,53 @@ test("invoice grid merges matching items and checks cumulative stock", () => {
   assert.throws(() => addInvoiceItem(second, p, 1.5, [], items), /whole quantity/);
   assert.throws(() => addInvoiceItem({ ...second, status: "Confirmed" }, p, 1, [], items), /draft/);
 });
+test("invoice stock override adds zero stock items but preserves quantity validation", () => {
+  const items = defaultCatalog().items;
+  const item = { ...items[0]!, stock: 0 };
+  const products = items.map((entry) => (entry.id === item.id ? item : entry));
+  const draft = { ...invoice(), allowNegativeStock: true };
+  assert.equal(addInvoiceItem(draft, item, 2, [], products).lines[0]!.quantity, 2);
+  assert.throws(() => addInvoiceItem(draft, item, 0, [], products), /whole quantity/);
+  assert.throws(
+    () => addInvoiceItem({ ...draft, allowNegativeStock: false }, item, 2, [], products),
+    /Only 0 more/,
+  );
+});
+
+test("only collected draft orders can explicitly accept shortages", () => {
+  const items = defaultCatalog().items;
+  const item = { ...items[0]!, stock: 0 };
+  const products = items.map((p) => (p.id === item.id ? item : p));
+  const order = { ...invoice(), source: "Order Collection" as const };
+  assert.throws(() => addInvoiceItem(order, item, 2, [], products), /Only 0 more/);
+  const added = addInvoiceItem(order, item, 2, [], products, true);
+  assert.equal(added.lines[0]?.quantity, 2);
+  assert.throws(() => addInvoiceItem(invoice(), item, 2, [], products, true), /Only 0 more/);
+  assert.throws(() => addInvoiceItem(order, item, 0, [], products, true), /whole quantity/);
+});
+
+test("item design notes persist, print and keep subsequent additions separate", () => {
+  const catalog = defaultCatalog();
+  const item = catalog.items[0]!;
+  const order = addInvoiceItem(
+    { ...invoice(), source: "Order Collection" },
+    item,
+    3,
+    [],
+    catalog.items,
+  );
+  order.lines[0]!.notes = "Design 1 - 2 pcs; Design 2 - 1 pc";
+  const next = addInvoiceItem(order, item, 1, [], catalog.items);
+  assert.equal(next.lines.length, 2);
+  assert.equal(next.lines[0]!.quantity, 3);
+  const saved = saveInvoice(next, false);
+  const reloaded = readInvoices().find((i) => i.id === saved.id)!;
+  assert.equal(reloaded.lines[0]!.notes, order.lines[0]!.notes);
+  assert.match(String(invoiceDocument(reloaded, catalog).rows[0]![1]), /Design 1 - 2 pcs/);
+  assert.match(String(loadingChecklistDocument(reloaded, catalog).rows[0]![1]), /Design 2 - 1 pc/);
+  assert.equal(totals(reloaded).total, totals(next).total);
+});
+
 test("adding preserves manually discounted or repriced rows", () => {
   const items = defaultCatalog().items;
   const p = items[0]!;
@@ -149,4 +196,29 @@ test("wholesale selection prices new and existing rows and survives saving", () 
     () => changeInvoiceCustomerType({ ...added, status: "Confirmed" }, "Retail", products),
     /draft/,
   );
+});
+
+test("reseller pricing applies to existing and new invoice lines and persists", () => {
+  const item = { ...readCatalog().items[0]!, price: 100, wholesale: 75, reseller: 60.25 };
+  saveItem(item);
+  const products = readCatalog().items;
+  const retail = addInvoiceItem(invoice(), item, 2, [], products);
+  const reseller = changeInvoiceCustomerType(retail, "Reseller", products);
+  assert.equal(reseller.lines[0]?.price, 60.25);
+  assert.equal(totals(reseller).total, 120.5);
+  const added = addInvoiceItem(reseller, item, 1, [], products);
+  assert.equal(added.lines.length, 1);
+  assert.equal(totals(added).total, 180.75);
+  const saved = saveInvoice(added, false);
+  const loaded = readInvoices().find((entry) => entry.id === saved.id)!;
+  assert.equal(loaded.customerType, "Reseller");
+  assert.equal(loaded.lines[0]?.price, 60.25);
+  assert.equal(changeInvoiceCustomerType(loaded, "Retail", products).lines[0]?.price, 100);
+  assert.equal(changeInvoiceCustomerType(loaded, "Wholesale", products).lines[0]?.price, 75);
+  assert.throws(
+    () => changeInvoiceCustomerType({ ...loaded, status: "Confirmed" }, "Reseller", products),
+    /draft/,
+  );
+  const fresh = addInvoiceItem({ ...invoice(), customerType: "Reseller" }, item, 1, [], products);
+  assert.equal(fresh.lines[0]?.price, 60.25);
 });

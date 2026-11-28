@@ -15,6 +15,8 @@ import {
   addReference,
   renameCategory,
   saveGoodsReceipt,
+  recordGrnReturn,
+  grnReturnInputSchema,
   itemSchema,
   supplierSchema,
   bulkItemPatchSchema,
@@ -26,7 +28,11 @@ import {
 import { customerSchema, seedCustomers, readCustomers, saveCustomer } from "./customers.ts";
 import {
   paymentMethodSchema,
+  stockInvoiceLines,
+  recordSalesReturn,
+  salesReturnInputSchema,
   invoiceSchema,
+  cancelOrder,
   reviseInvoice,
   receiptEntrySchema,
   recordReceipt,
@@ -55,6 +61,8 @@ export function databasePool() {
     password: process.env["DB_PASSWORD"],
     database: process.env["DB_NAME"],
     connectionLimit: 5,
+    connectTimeout: 10000,
+    queueLimit: 20,
     charset: "utf8mb4",
     decimalNumbers: true,
   }));
@@ -182,17 +190,49 @@ async function upsert(
       Object.values(values),
     );
 }
-async function persist(db: PoolConnection, data: Record<string, string>) {
+async function persist(
+  db: PoolConnection,
+  data: Record<string, string>,
+  before: Record<string, string> = {},
+) {
+  const previousCompanies = JSON.parse(before["neoteric-companies-v1"] || "[]") as { id: string }[];
+  const indexes = new WeakMap<{ id: string }[], Map<string, string>>();
+  const changed = (record: { id: string }, previous: { id: string }[]) => {
+    let index = indexes.get(previous);
+    if (!index) {
+      index = new Map(previous.map((entry) => [entry.id, JSON.stringify(entry)]));
+      indexes.set(previous, index);
+    }
+    return JSON.stringify(record) !== index.get(record.id);
+  };
   await context.run(data, async () => {
     for (const company of readCompanies()) {
+      const previousCompany = previousCompanies.find((entry) => entry.id === company.id);
+      if (
+        previousCompany &&
+        JSON.stringify(company) === JSON.stringify(previousCompany) &&
+        ["catalog", "customers", "invoices", "reminders"].every(
+          (base) => data[key(base, company.id)] === before[key(base, company.id)],
+        )
+      )
+        continue;
       data["neoteric-active-company-v1"] = company.id;
-      await upsert(db, "companies", {
-        id: company.id,
-        code: company.code,
-        name: company.name,
-        data: JSON.stringify(company),
-      });
+      if (changed(company, previousCompanies))
+        await upsert(db, "companies", {
+          id: company.id,
+          code: company.code,
+          name: company.name,
+          data: JSON.stringify(company),
+        });
       const catalog = readCatalog();
+      const previousCatalog = before[key("catalog", company.id)]
+        ? catalogSchema.parse(JSON.parse(before[key("catalog", company.id)]!))
+        : undefined;
+      const previousCustomers = JSON.parse(before[key("customers", company.id)] || "[]");
+      const previousInvoices = JSON.parse(before[key("invoices", company.id)] || "[]");
+      const previousLogs = JSON.parse(before[key("reminders", company.id)] || "[]");
+      const referencesChanged =
+        JSON.stringify(catalog.references) !== JSON.stringify(previousCatalog?.references);
       for (const records of [
         catalog.items,
         catalog.suppliers,
@@ -207,28 +247,37 @@ async function persist(db: PoolConnection, data: Record<string, string>) {
             "Duplicate record IDs found. Import cancelled; original browser records are unchanged.",
           );
       }
-      for (const name of catalog.references.categories)
-        await upsert(db, "categories", { company_id: company.id, name });
-      await db.execute("DELETE FROM subcategories WHERE company_id=?", [company.id]);
-      await db.execute("DELETE FROM reference_values WHERE company_id=?", [company.id]);
-      for (const [kind, values] of Object.entries(catalog.references)) {
-        if (kind === "categories") continue;
-        if (kind === "subcategories") {
-          for (const value of catalog.references.subcategories)
-            await upsert(db, "subcategories", { company_id: company.id, ...value });
-        } else
-          for (const name of values)
-            await upsert(db, "reference_values", {
-              company_id: company.id,
-              kind,
-              name: String(name),
-            });
+      if (referencesChanged) {
+        for (const name of catalog.references.categories)
+          await upsert(db, "categories", { company_id: company.id, name });
+        await db.execute("DELETE FROM subcategories WHERE company_id=?", [company.id]);
+        await db.execute("DELETE FROM reference_values WHERE company_id=?", [company.id]);
+        for (const [kind, values] of Object.entries(catalog.references)) {
+          if (kind === "categories") continue;
+          if (kind === "subcategories") {
+            for (const value of catalog.references.subcategories)
+              await upsert(db, "subcategories", { company_id: company.id, ...value });
+          } else
+            for (const name of values)
+              await upsert(db, "reference_values", {
+                company_id: company.id,
+                kind,
+                name: String(name),
+              });
+        }
       }
       for (const [table, records] of [
         ["suppliers", catalog.suppliers],
         ["customers", readCustomers()],
       ] as const)
-        for (const record of records)
+        for (const record of records) {
+          if (
+            !changed(
+              record,
+              table === "customers" ? previousCustomers : (previousCatalog?.suppliers ?? []),
+            )
+          )
+            continue;
           await upsert(db, table, {
             company_id: company.id,
             id: record.id,
@@ -236,7 +285,9 @@ async function persist(db: PoolConnection, data: Record<string, string>) {
             name: record.name,
             data: JSON.stringify(record),
           });
-      for (const item of catalog.items)
+        }
+      for (const item of catalog.items) {
+        if (!changed(item, previousCatalog?.items ?? [])) continue;
         await upsert(db, "items", {
           company_id: company.id,
           id: item.id,
@@ -251,17 +302,26 @@ async function persist(db: PoolConnection, data: Record<string, string>) {
           price: item.price,
           data: JSON.stringify(item),
         });
+      }
       // Remove renamed category rows only after all linked products point at the new name.
       const cats = catalog.references.categories;
-      await db.execute(
-        `DELETE FROM categories WHERE company_id=?${cats.length ? ` AND name NOT IN (${cats.map(() => "?").join(",")})` : ""}`,
-        [company.id, ...cats],
-      );
+      if (referencesChanged)
+        await db.execute(
+          `DELETE FROM categories WHERE company_id=?${cats.length ? ` AND name NOT IN (${cats.map(() => "?").join(",")})` : ""}`,
+          [company.id, ...cats],
+        );
       for (const [table, lineTable, documents] of [
         ["invoices", "invoice_items", readInvoices()],
         ["grns", "grn_items", catalog.receipts],
       ] as const) {
         for (const document of documents) {
+          if (
+            !changed(
+              document,
+              table === "invoices" ? previousInvoices : (previousCatalog?.receipts ?? []),
+            )
+          )
+            continue;
           const { lines, ...header } = document;
           await upsert(db, table, {
             company_id: company.id,
@@ -277,29 +337,45 @@ async function persist(db: PoolConnection, data: Record<string, string>) {
             company.id,
             document.id,
           ]);
-          for (const [position, line] of lines.entries())
-            await upsert(db, lineTable, {
-              company_id: company.id,
-              document_id: document.id,
-              position,
-              product_id: line.productId,
-              quantity: line.quantity,
-              data: JSON.stringify(line),
-            });
+          // Lines were deleted above: insert directly in bounded batches rather than
+          // issuing an existence query and INSERT for every line over the hosting connection.
+          const stockLines =
+            table === "invoices"
+              ? stockInvoiceLines(document as import("./invoices.ts").Invoice)
+              : lines;
+          for (let offset = 0; offset < lines.length; offset += 100) {
+            const batch = lines.slice(offset, offset + 100);
+            await db.execute(
+              `INSERT INTO ${lineTable} (company_id,document_id,position,product_id,quantity,data) VALUES ${batch.map(() => "(?,?,?,?,?,?)").join(",")}`,
+              batch.flatMap((line, index) => [
+                company.id,
+                document.id,
+                offset + index,
+                line.productId,
+                stockLines[offset + index]!.quantity,
+                JSON.stringify(line),
+              ]),
+            );
+          }
         }
       }
-      for (const log of readReminderLog())
+      for (const log of readReminderLog()) {
+        if (!changed(log, previousLogs)) continue;
         await upsert(db, "reminder_logs", {
           company_id: company.id,
           id: log.id,
           customer_id: log.customerId,
           data: JSON.stringify(log),
         });
+      }
     }
   });
   delete data["neoteric-active-company-v1"];
 }
 const commands = {
+  recordGrnReturn,
+  recordSalesReturn,
+  cancelOrder,
   bulkUpdateItems,
   recordReceipt,
   changeCheque,
@@ -318,6 +394,9 @@ const commands = {
 };
 export type Commands = typeof commands;
 const argumentsSchema = {
+  recordGrnReturn: z.tuple([z.string().min(1).max(200), grnReturnInputSchema]),
+  recordSalesReturn: z.tuple([z.string().min(1), salesReturnInputSchema]),
+  cancelOrder: z.tuple([z.string().min(1).max(200), z.string().trim().min(1).max(500)]),
   bulkUpdateItems: z.tuple([z.array(bulkItemPatchSchema).min(1).max(1000)]),
   recordReceipt: z.tuple([z.string().min(1).max(200), receiptEntrySchema]),
   changeCheque: z.tuple([
@@ -325,7 +404,7 @@ const argumentsSchema = {
     z.string().min(1).max(100),
     z.enum(["Cleared", "Returned"]),
   ]),
-  reviseInvoice: z.tuple([invoiceSchema]),
+  reviseInvoice: z.tuple([invoiceSchema, z.number().finite().nonnegative().optional()]),
   recordSupplierPayment: z.tuple([z.string().min(1).max(200), supplierPaymentSchema]),
   saveCompany: z.tuple([companySchema]),
   saveItem: z.tuple([itemSchema]),
@@ -372,6 +451,9 @@ const argumentsSchema = {
 };
 const commandSchema = z.object({
   command: z.enum([
+    "recordGrnReturn",
+    "recordSalesReturn",
+    "cancelOrder",
     "bulkUpdateItems",
     "recordReceipt",
     "changeCheque",
@@ -392,16 +474,25 @@ const commandSchema = z.object({
   args: z.array(z.unknown()).max(4),
   companyId: z.string().min(1).max(200),
   revision: z.number().int().nonnegative(),
+  responseMode: z.literal("changes").optional(),
 });
-export async function databaseOperation(input?: unknown, actor?: SessionUser) {
+export async function databaseOperation(
+  input?: unknown,
+  actor?: SessionUser,
+  mark: (stage: string) => void = () => {},
+) {
   const command = input === undefined ? null : commandSchema.parse(input);
+  mark("database-connection");
   const db = await databasePool().getConnection();
   try {
+    mark("begin-transaction");
     await db.beginTransaction();
+    mark("acquire-record-lock");
     const [state] = await db.query<RowDataPacket[]>(
       "SELECT revision,browser_imported FROM app_state WHERE id=1 FOR UPDATE",
     );
     if (actor) {
+      mark("authorize-user");
       const [users] = await db.execute<RowDataPacket[]>(
         "SELECT id,username,role,company_id FROM app_users WHERE id=? AND active=TRUE",
         [actor.id],
@@ -416,11 +507,28 @@ export async function databaseOperation(input?: unknown, actor?: SessionUser) {
       if (command) authorizeCommand(actor, command);
     }
     let revision = Number(state[0]!["revision"]);
+    mark("load-records");
     const data = await load(db);
-    if (command && command.revision !== revision)
-      throw new Error("Records changed in another session. Reload the page before saving again.");
+    const before = { ...data };
+    const sameRevision = !command || command.revision === revision;
+    if (command && !sameRevision) {
+      // A new invoice cannot overwrite another device's document. Validate it
+      // against the current locked stock/credit records and allocate its number there.
+      const invoice =
+        command.command === "saveInvoice" ? invoiceSchema.safeParse(command.args[0]) : null;
+      const existing = JSON.parse(data[key("invoices", command.companyId)] || "[]") as {
+        id: string;
+      }[];
+      if (
+        command.revision > revision ||
+        !invoice?.success ||
+        existing.some((entry) => entry.id === invoice.data.id)
+      )
+        throw new Error("Records changed in another session. Reload the page before saving again.");
+    }
     let result: unknown = null;
     if (command) {
+      mark("validate-command");
       data["neoteric-active-company-v1"] = command.companyId;
       await context.run(data, async () => {
         if (!readCompanies().some((c) => c.id === command.companyId))
@@ -475,7 +583,8 @@ export async function databaseOperation(input?: unknown, actor?: SessionUser) {
       });
     }
     if (command || !(await rows(db, "companies")).length) {
-      await persist(db, data);
+      mark("persist-changes");
+      await persist(db, data, (await rows(db, "companies")).length ? before : {});
       if (command?.command === "updateFinalized" && command.args[1] === "payment")
         await db.execute(
           "INSERT INTO payments(company_id,invoice_id,amount,method) VALUES(?,?,?,?)",
@@ -502,25 +611,55 @@ export async function databaseOperation(input?: unknown, actor?: SessionUser) {
             [command.companyId, entry.invoiceId, entry.amountDelta, entry.method],
           );
       }
+      if (command?.command === "reviseInvoice" && Number(command.args[1]) > 0) {
+        const invoice = invoiceSchema.parse(result);
+        const refund = invoice.revisionRefunds!.at(-1)!;
+        await db.execute(
+          "INSERT INTO payments(company_id,invoice_id,amount,method) VALUES(?,?,?,?)",
+          [command.companyId, invoice.id, -refund.amount, refund.method],
+        );
+      }
+      if (command?.command === "recordSalesReturn") {
+        const returned = result as ReturnType<typeof recordSalesReturn>;
+        if (returned.refund > 0)
+          await db.execute(
+            "INSERT INTO payments(company_id,invoice_id,amount,method) VALUES(?,?,?,?)",
+            [command.companyId, returned.invoiceId, -returned.refund, returned.refundMethod],
+          );
+      }
       revision++;
       await db.execute("UPDATE app_state SET revision=? WHERE id=1", [revision]);
     }
     delete data["neoteric-active-company-v1"];
+    mark("commit");
     await db.commit();
+    mark("committed");
+    const visibleData = actor ? scopeSnapshot(data, actor) : data;
     return {
-      data: actor ? scopeSnapshot(data, actor) : data,
+      data: visibleData,
+      changes:
+        command?.responseMode === "changes" && sameRevision
+          ? Object.fromEntries(
+              Object.entries(visibleData).filter(([name, value]) => before[name] !== value),
+            )
+          : undefined,
       revision,
       result,
       browserImported: !!state[0]!["browser_imported"] || command?.command === "importBrowser",
     };
   } catch (error) {
+    mark("rollback");
     await db.rollback();
     throw error;
   } finally {
     db.release();
   }
 }
-export async function handleDatabaseRequest(request: Request, actor?: SessionUser) {
+export async function handleDatabaseRequest(
+  request: Request,
+  actor?: SessionUser,
+  mark: (stage: string) => void = () => {},
+) {
   const headers = { "Cache-Control": "no-store", "Content-Type": "application/json" };
   try {
     if (!allowedHost(request))
@@ -539,22 +678,53 @@ export async function handleDatabaseRequest(request: Request, actor?: SessionUse
         return Response.json({ error: "Invalid request origin" }, { status: 403, headers });
       if (!request.headers.get("content-type")?.includes("application/json"))
         return Response.json({ error: "JSON required" }, { status: 415, headers });
+      mark("read-request-body");
       const body = await request.text();
+      mark("request-body-read");
       if (body.length > 20_000_000)
         return Response.json({ error: "Request too large" }, { status: 413, headers });
-      return Response.json(await databaseOperation(JSON.parse(body), actor), { headers });
+      const command = JSON.parse(body);
+      const result = await databaseOperation(command, actor, mark);
+      let emailNotice: string | undefined;
+      const savedCompany = (
+        JSON.parse(result.data["neoteric-companies-v1"] || "[]") as {
+          id: string;
+          invoiceEmailEnabled?: boolean;
+        }[]
+      ).find((company) => company.id === command.companyId);
+      if (
+        command.command === "saveInvoice" &&
+        command.args?.[1] === true &&
+        savedCompany?.invoiceEmailEnabled === true
+      ) {
+        mark("invoice-email");
+        try {
+          const { emailInvoice } = await import("./notifications.server.ts");
+          if (await emailInvoice(command.companyId, invoiceSchema.parse(result.result).id, true))
+            emailNotice = "Invoice email accepted by the mail server.";
+        } catch {
+          emailNotice =
+            "Invoice saved, but email could not be sent. Check SMTP settings and the customer email, then use Email invoice to retry.";
+        }
+      }
+      mark("encode-response");
+      const { changes, ...state } = result;
+      const response = Response.json(
+        { ...state, data: changes ?? state.data, partial: changes !== undefined, emailNotice },
+        { headers },
+      );
+      mark("response-ready");
+      return response;
     }
     return Response.json(await databaseOperation(undefined, actor), { headers });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Database request failed";
     const sqlError = error && typeof error === "object" && "sql" in error;
-    if (sqlError)
-      console.error("Database request failed:", "code" in error ? error.code : "SQL error");
+    const code = sqlError && "code" in error ? String(error.code) : "SQL_ERROR";
+    if (sqlError) console.error("Database request failed:", code);
     return Response.json(
       {
-        error: sqlError
-          ? "Database save failed. No changes were committed. Check server logs."
-          : message,
+        error: sqlError ? databaseSaveError(code) : message,
       },
       {
         status: message.startsWith("Access denied")
@@ -566,4 +736,23 @@ export async function handleDatabaseRequest(request: Request, actor?: SessionUse
       },
     );
   }
+}
+
+export function databaseSaveError(code: string) {
+  const advice: Record<string, string> = {
+    ER_BAD_FIELD_ERROR:
+      "The hosted database is missing a required column. Run the packaged database upgrade and restart the app.",
+    ER_NO_SUCH_TABLE:
+      "The hosted database is missing a required table. Run the packaged database upgrade and restart the app.",
+    ER_DUP_ENTRY:
+      "A document number or unique record already exists. Reload records before trying again.",
+    ER_NO_REFERENCED_ROW_2:
+      "A linked customer, supplier or item is missing in the hosted database. Reload and select the record again.",
+    ER_LOCK_WAIT_TIMEOUT:
+      "The database is busy with another transaction. Wait briefly, reload records and retry.",
+    ER_LOCK_DEADLOCK: "Another transaction interrupted this save. Reload records and retry.",
+    ER_DATA_TOO_LONG:
+      "A field exceeds the hosted database column size. Run the packaged schema check.",
+  };
+  return `Database save failed (${/^[A-Z0-9_]+$/.test(code) ? code : "SQL_ERROR"}). No changes were committed. ${advice[code] ?? "Check the server log and run the packaged schema check."}`;
 }

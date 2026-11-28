@@ -48,6 +48,7 @@ export const itemSchema = z.object({
   cost: cash,
   price: cash,
   wholesale: cash,
+  reseller: cash.default(0),
   stock: z.number().finite().int().min(0).max(1e7),
   reorder: z.number().finite().int().min(0).max(1e7),
   status: z.enum(["Active", "Inactive"]),
@@ -88,7 +89,23 @@ export const supplierPaymentSchema = z.object({
   method: z.enum(["Cash", "Card", "Bank Transfer", "Cheque", "Online Payment", "Other"]),
   reference: text,
 });
+export const grnReturnInputSchema = z.object({
+  id: required,
+  date: isoDate,
+  reason: z.string().trim().min(1, "Enter a return reason").max(2000),
+  lines: z
+    .array(
+      z.object({
+        lineId: required,
+        quantity: z.number().finite().int().positive().max(1e6),
+      }),
+    )
+    .min(1, "Select at least one item to return"),
+});
+export const grnReturnSchema = grnReturnInputSchema.extend({ number: required });
+export type GrnReturn = z.infer<typeof grnReturnSchema>;
 export const receiptSchema = z.object({
+  returns: z.array(grnReturnSchema).optional(),
   payments: z.array(supplierPaymentSchema).optional(),
   id: required,
   number: required,
@@ -236,6 +253,7 @@ export const seedItems: Item[] = [
   price: Number(price),
   stock: Number(stock),
   wholesale: Number(price),
+  reseller: 0,
   description: String(description),
   sku: `SKU-${id}`,
   barcode: "",
@@ -293,7 +311,7 @@ function writeCatalog(catalog: Catalog) {
   }
   return catalog;
 }
-function parsed<T>(schema: z.ZodType<T>, input: unknown): T {
+function parsed<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, input: unknown): T {
   const result = schema.safeParse(input);
   if (!result.success)
     throw new Error(result.error.issues.map((i) => `${i.path.join(" ")}: ${i.message}`).join(". "));
@@ -435,6 +453,9 @@ export function renameCategory(
 }
 export function saveGoodsReceipt(input: GoodsReceipt, post: boolean) {
   const receipt = parsed(receiptSchema, input);
+  if (receipt.returns?.length) throw new Error("Use GRN return notes after posting the GRN.");
+  if (new Set(receipt.lines.map((line) => line.id)).size !== receipt.lines.length)
+    throw new Error("GRN line IDs must be unique.");
   if (receipt.payments?.length)
     throw new Error("Record supplier payments in Supplier Payments after posting the GRN.");
   const catalog = readCatalog();
@@ -481,6 +502,64 @@ export function saveGoodsReceipt(input: GoodsReceipt, post: boolean) {
   return writeCatalog(catalog);
 }
 
+export function grnReturnAmount(receipt: GoodsReceipt, entry: GrnReturn) {
+  return (
+    Math.round(
+      entry.lines.reduce(
+        (sum, line) =>
+          sum +
+          Math.round(
+            line.quantity * (receipt.lines.find((l) => l.id === line.lineId)?.cost ?? 0) * 100,
+          ) /
+            100,
+        0,
+      ) * 100,
+    ) / 100
+  );
+}
+export function grnReturnable(receipt: GoodsReceipt, lineId: string) {
+  return (
+    (receipt.lines.find((line) => line.id === lineId)?.quantity ?? 0) -
+    (receipt.returns ?? [])
+      .flatMap((entry) => entry.lines)
+      .filter((line) => line.lineId === lineId)
+      .reduce((sum, line) => sum + line.quantity, 0)
+  );
+}
+export function recordGrnReturn(receiptId: string, input: z.infer<typeof grnReturnInputSchema>) {
+  const entry = grnReturnInputSchema.parse(input);
+  const catalog = readCatalog();
+  const receipt = catalog.receipts.find((r) => r.id === receiptId);
+  if (!receipt || receipt.status !== "Posted") throw new Error("Select a posted GRN.");
+  if (catalog.receipts.some((r) => r.returns?.some((existing) => existing.id === entry.id)))
+    throw new Error("This GRN return has already been recorded.");
+  if (entry.date < receipt.date) throw new Error("Return date cannot be before the GRN date.");
+  if (new Set(entry.lines.map((l) => l.lineId)).size !== entry.lines.length)
+    throw new Error("Select each GRN line only once.");
+  const invoices = readInvoices();
+  for (const line of entry.lines) {
+    const original = receipt.lines.find((l) => l.id === line.lineId);
+    if (!original || line.quantity > grnReturnable(receipt, line.lineId))
+      throw new Error("Return quantity exceeds the remaining received quantity.");
+    const item = catalog.items.find((i) => i.id === original.productId);
+    if (!item || item.warehouse !== receipt.warehouse)
+      throw new Error("The received item is unavailable in this warehouse.");
+    if (line.quantity > available(item.id, invoices, catalog.items))
+      throw new Error(`Insufficient available stock to return ${item.name}.`);
+    item.stock -= line.quantity;
+  }
+  const saved: GrnReturn = {
+    ...entry,
+    number: nextCode(
+      `GRNR-${entry.date.slice(0, 4)}-`,
+      catalog.receipts.flatMap((r) => (r.returns ?? []).map((e) => e.number)),
+    ),
+  };
+  receipt.returns = [...(receipt.returns ?? []), saved];
+  writeCatalog(catalog);
+  return receipt;
+}
+
 export function supplierReceiptBalance(receipt: GoodsReceipt) {
   const total =
     Math.round(
@@ -492,7 +571,12 @@ export function supplierReceiptBalance(receipt: GoodsReceipt) {
   const paid =
     Math.round((receipt.payments ?? []).reduce((sum, payment) => sum + payment.amount, 0) * 100) /
     100;
-  return { total, paid, balance: Math.round((total - paid) * 100) / 100 };
+  const returned =
+    Math.round(
+      (receipt.returns ?? []).reduce((sum, entry) => sum + grnReturnAmount(receipt, entry), 0) *
+        100,
+    ) / 100;
+  return { total, paid, returned, balance: Math.round((total - returned - paid) * 100) / 100 };
 }
 export function recordSupplierPayment(
   receiptId: string,
@@ -529,6 +613,7 @@ export const bulkItemPatchSchema = z.object({
       cost: true,
       price: true,
       wholesale: true,
+      reseller: true,
       reorder: true,
       status: true,
     })

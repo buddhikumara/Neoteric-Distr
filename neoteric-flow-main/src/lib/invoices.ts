@@ -39,13 +39,43 @@ export const receiptEntrySchema = z.object({
   status: z.enum(["Posted", "Pending", "Cleared", "Returned"]),
 });
 export type ReceiptEntry = z.infer<typeof receiptEntrySchema>;
+export const salesReturnInputSchema = z.object({
+  id: z.string().min(1).max(100),
+  date,
+  reason: z.string().trim().min(1).max(500),
+  lines: z
+    .array(
+      z.object({
+        lineId: z.string().min(1),
+        quantity: z.number().int().positive(),
+        restock: z.boolean().optional(),
+      }),
+    )
+    .min(1),
+  refundMethod: z.enum(["Cash", "Card", "Bank Transfer", "Other"]),
+});
+const salesReturnSchema = salesReturnInputSchema.extend({ credit: amount, refund: amount });
 export const invoiceSchema = z.object({
+  allowNegativeStock: z.boolean().optional(),
+  revisionRefunds: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        at: z.string(),
+        amount: amount.refine((value) => value > 0),
+        method: z.literal("Cash"),
+        previousTotal: amount,
+        revisedTotal: amount,
+      }),
+    )
+    .optional(),
+  returns: z.array(salesReturnSchema).optional(),
   receipts: z.array(receiptEntrySchema).optional(),
   id: z.string().min(1),
   number: z.string().min(1),
   customerId: z.string(),
   source: z.enum(["Order Collection"]).optional(),
-  customerType: z.enum(["Retail", "Wholesale"]).optional(),
+  customerType: z.enum(["Retail", "Wholesale", "Reseller"]).optional(),
   warehouse: z.string().optional(),
   orderType: z.enum(["Standard", "Online"]).optional(),
   shipping: z
@@ -71,6 +101,7 @@ export const invoiceSchema = z.object({
   date,
   dueDate: date,
   status: z.enum(["Draft", "Confirmed", "Void"]),
+  cancellation: z.object({ reason: z.string().trim().min(1).max(500), at: z.string() }).optional(),
   lines: z
     .array(
       z.object({
@@ -79,6 +110,7 @@ export const invoiceSchema = z.object({
         productName: z.string().optional(),
         productCode: z.string().optional(),
         productBarcode: z.string().optional(),
+        notes: z.string().trim().max(500).optional(),
         unitCost: amount.optional(),
         quantity: z.number().finite().int().positive().max(1000000),
         price: amount,
@@ -104,7 +136,30 @@ export function lineTotal(line: Invoice["lines"][number]) {
     round(line.quantity * line.price) - round((line.quantity * line.price * line.discount) / 100),
   );
 }
-export function totals(invoice: Invoice) {
+export function totals(invoice: Invoice): {
+  subtotal: number;
+  discount: number;
+  lineDiscount: number;
+  billDiscount: number;
+  tax: number;
+  total: number;
+  balance: number;
+} {
+  if (invoice.returns?.length) {
+    const original = totals({ ...invoice, returns: [] });
+    const lines = netInvoiceLines(invoice);
+    const originalNet = invoice.lines.reduce((n, l) => n + lineTotal(l), 0);
+    const retainedNet = lines.reduce((n, l) => n + lineTotal(l), 0);
+    return totals({
+      ...invoice,
+      returns: [],
+      lines,
+      billDiscount:
+        invoice.billDiscountType === "Percent"
+          ? invoice.billDiscount
+          : round(original.billDiscount * (originalNet ? retainedNet / originalNet : 0)),
+    });
+  }
   const subtotal = round(invoice.lines.reduce((sum, l) => sum + round(l.quantity * l.price), 0));
   const lineDiscount = round(
     invoice.lines.reduce((sum, l) => sum + round((l.quantity * l.price * l.discount) / 100), 0),
@@ -136,10 +191,68 @@ export function available(
     (products.find((p) => p.id === productId)?.stock ?? 0) -
     invoices
       .filter((i) => i.status === "Confirmed")
-      .flatMap((i) => i.lines)
+      .flatMap(stockInvoiceLines)
       .filter((l) => l.productId === productId)
       .reduce((sum, l) => sum + l.quantity, 0)
   );
+}
+export function netInvoiceLines(invoice: Invoice): Invoice["lines"] {
+  return invoice.lines.map((line) => ({
+    ...line,
+    quantity:
+      line.quantity -
+      (invoice.returns ?? [])
+        .flatMap((r) => r.lines)
+        .filter((r) => r.lineId === line.id)
+        .reduce((n, r) => n + r.quantity, 0),
+  }));
+}
+export function stockInvoiceLines(invoice: Invoice): Invoice["lines"] {
+  return invoice.lines.map((line) => ({
+    ...line,
+    quantity:
+      line.quantity -
+      (invoice.returns ?? [])
+        .flatMap((r) => r.lines)
+        .filter((r) => r.lineId === line.id && r.restock !== false)
+        .reduce((n, r) => n + r.quantity, 0),
+  }));
+}
+export function recordSalesReturn(
+  invoiceId: string,
+  input: z.infer<typeof salesReturnInputSchema>,
+) {
+  const entry = salesReturnInputSchema.parse(input);
+  const all = readInvoices();
+  const invoice = all.find((i) => i.id === invoiceId);
+  if (!invoice || invoice.status !== "Confirmed") throw new Error("Select a confirmed invoice.");
+  if (invoice.returns?.some((r) => r.id === entry.id))
+    throw new Error("This return was already recorded. Reload invoice history.");
+  if (entry.date < invoice.date || entry.date < (invoice.returns?.at(-1)?.date ?? invoice.date))
+    throw new Error("Return date cannot precede the sale or an earlier return.");
+  if (
+    invoice.receipts?.some(
+      (r) => r.status === "Pending" || (r.method === "Cheque" && r.status !== "Returned"),
+    )
+  )
+    throw new Error("Reconcile cheque receipts before recording a return.");
+  if (new Set(entry.lines.map((l) => l.lineId)).size !== entry.lines.length)
+    throw new Error("Select each invoice line only once.");
+  const remaining = netInvoiceLines(invoice);
+  for (const line of entry.lines) {
+    const sold = remaining.find((l) => l.id === line.lineId);
+    if (!sold || line.quantity > sold.quantity)
+      throw new Error("Return quantity exceeds the remaining sold quantity.");
+  }
+  const before = totals(invoice);
+  const saved = { ...entry, credit: 0, refund: 0 };
+  invoice.returns = [...(invoice.returns ?? []), saved];
+  const after = totals(invoice);
+  saved.credit = round(before.total - after.total);
+  saved.refund = round(Math.max(0, invoice.paid - after.total));
+  invoice.paid = round(invoice.paid - saved.refund);
+  recordStore.setItem(scopedKey(storageKey), JSON.stringify(all));
+  return { invoiceId, ...saved };
 }
 export function validateInvoice(
   invoice: Invoice,
@@ -199,9 +312,10 @@ export function validateInvoice(
     const quantity = invoice.lines
       .filter((l) => l.productId === p.id)
       .reduce((sum, l) => sum + l.quantity, 0);
-    if (quantity > available(p.id, others, products))
+    if (quantity === 0) continue;
+    if (quantity > available(p.id, others, products) && !invoice.allowNegativeStock)
       throw new Error(
-        `Insufficient stock for ${p.name}. Available: ${available(p.id, others, products)}.`,
+        `Insufficient stock for ${p.code} — ${p.name}. Available: ${available(p.id, others, products)}. Required: ${quantity}.`,
       );
   }
   const balance = totals(invoice).balance;
@@ -220,6 +334,7 @@ export function readInvoices(): Invoice[] {
   return raw ? z.array(invoiceSchema).parse(JSON.parse(raw)) : [];
 }
 export function saveInvoice(invoice: Invoice, confirm: boolean): Invoice {
+  if (invoice.returns?.length) throw new Error("Use Sales returns to record returned goods.");
   const all = readInvoices();
   const existing = all.find((i) => i.id === invoice.id);
   if (existing && existing.status !== "Draft")
@@ -278,6 +393,22 @@ export function saveInvoice(invoice: Invoice, confirm: boolean): Invoice {
   );
   return saved;
 }
+export function cancelOrder(id: string, reason: string): Invoice {
+  const all = readInvoices();
+  const order = all.find((entry) => entry.id === id);
+  if (order?.returns?.length) throw new Error("Invoices with returns cannot be cancelled.");
+  if (!order || order.status === "Void") throw new Error("Order is missing or already cancelled.");
+  const cancellation = invoiceSchema.shape.cancellation
+    .unwrap()
+    .parse({ reason, at: new Date().toISOString() });
+  if (order.paid > 0 || order.receipts?.some((receipt) => receipt.status === "Pending"))
+    throw new Error("Orders with payments or pending cheques cannot be cancelled.");
+  order.status = "Void";
+  order.cancellation = cancellation;
+  recordStore.setItem(scopedKey(storageKey), JSON.stringify(all));
+  return order;
+}
+
 export function updateFinalized(
   id: string,
   action: "payment" | "void",
@@ -291,6 +422,7 @@ export function updateFinalized(
   if (!invoice || invoice.status !== "Confirmed")
     throw new Error("Only confirmed invoices can be updated.");
   if (action === "void") {
+    if (invoice.returns?.length) throw new Error("Invoices with returns cannot be voided.");
     if (invoice.paid > 0 || invoice.receipts?.some((receipt) => receipt.status === "Pending"))
       throw new Error("Invoices with payments or pending cheques cannot be voided.");
     invoice.status = "Void";
@@ -323,9 +455,14 @@ export function updateFinalized(
   return invoice;
 }
 
-export function reviseInvoice(input: Invoice): Invoice {
+export function reviseInvoice(input: Invoice, cashRefund = 0): Invoice {
+  amount.parse(cashRefund);
   const all = readInvoices();
   const original = all.find((invoice) => invoice.id === input.id);
+  if (original?.returns?.length || input.returns?.length)
+    throw new Error(
+      "Invoices with returns cannot be revised. Their return history must be preserved.",
+    );
   if (!original || original.status !== "Confirmed")
     throw new Error("Only confirmed invoices can be revised.");
   const next = {
@@ -334,6 +471,10 @@ export function reviseInvoice(input: Invoice): Invoice {
     paymentMethod: original.paymentMethod,
     status: "Confirmed" as const,
   };
+  const refundDue = round(Math.max(0, original.paid - totals(next).total));
+  if (cashRefund > 0 && cashRefund !== refundDue)
+    throw new Error("Cash refund must equal the overpayment on the revised invoice.");
+  next.paid = round(original.paid - cashRefund);
   validateInvoice(next, all, true, true);
   const pendingCheques = (original.receipts ?? [])
     .filter((receipt) => receipt.status === "Pending")
@@ -345,6 +486,21 @@ export function reviseInvoice(input: Invoice): Invoice {
   const products = readCatalog().items;
   const saved: Invoice = {
     ...next,
+    revisionRefunds: [
+      ...(original.revisionRefunds ?? []),
+      ...(cashRefund > 0
+        ? [
+            {
+              id: crypto.randomUUID(),
+              at: new Date().toISOString(),
+              amount: cashRefund,
+              method: "Cash" as const,
+              previousTotal: totals(original).total,
+              revisedTotal: totals(next).total,
+            },
+          ]
+        : []),
+    ],
     receipts: original.receipts ?? [],
     number: original.number,
     customerId: original.customerId,

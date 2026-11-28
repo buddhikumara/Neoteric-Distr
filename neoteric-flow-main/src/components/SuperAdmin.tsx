@@ -1,3 +1,4 @@
+import { useFeedback } from "@/hooks/use-feedback";
 import { UsersPage } from "./UsersPage";
 import { useAuth } from "@/hooks/use-auth";
 import { useState } from "react";
@@ -13,6 +14,7 @@ export function SuperAdmin({ onOpen, onBack }: { onOpen: () => void; onBack?: ()
   const [query, setQuery] = useState("");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  useFeedback(error, notice);
   if (actor.role !== "super_admin") return <p role="alert">Super Admin access required.</p>;
   if (manageUsers)
     return (

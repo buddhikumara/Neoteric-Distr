@@ -26,20 +26,23 @@ export function InvoiceCheckout({
   onSave,
   busy,
   revision = false,
+  saveKind = "confirm",
 }: {
   invoice: Invoice;
   onChange: (patch: Partial<Invoice>) => void;
-  onSave: (confirm: boolean) => void;
+  onSave: (confirm: boolean, cashRefund?: number) => void;
   busy: boolean;
   revision?: boolean;
+  saveKind?: "draft" | "confirm";
 }) {
   const t = totals(invoice);
+  const cashRefund = revision ? Math.max(0, Math.round((invoice.paid - t.total) * 100) / 100) : 0;
   const field =
     "mt-2 h-11 w-full rounded-xl border border-border bg-background px-3 text-sm focus:ring-2 focus:ring-primary/20";
   const invalid =
     t.billDiscount > t.subtotal - t.lineDiscount ||
     (invoice.billDiscountType === "Percent" && (invoice.billDiscount ?? 0) > 100) ||
-    invoice.paid > t.total ||
+    (!revision && invoice.paid > t.total) ||
     !Number.isFinite(t.total);
   return (
     <section className="grid items-start gap-5 xl:grid-cols-[1.4fr_1fr]">
@@ -56,7 +59,8 @@ export function InvoiceCheckout({
         </div>
         {revision && (
           <p className="text-sm">
-            Recorded payments are preserved. Save revisions to apply the new items and totals.
+            Recorded receipts are preserved. If the revised total is below the amount paid, record
+            the difference as a cash refund when saving.
           </p>
         )}
         <fieldset disabled={revision} className="space-y-4">
@@ -228,29 +232,43 @@ export function InvoiceCheckout({
           </div>
           <div className="flex justify-between border-t border-border pt-3 text-sm">
             <span className="font-bold">Balance due</span>
-            <strong className="text-primary">{money(t.balance)}</strong>
+            <strong className="text-primary">{money(Math.max(0, t.balance))}</strong>
           </div>
+          {cashRefund > 0 && (
+            <p role="status" className="rounded-xl bg-muted p-3 text-sm">
+              Cash refund: <strong>{money(cashRefund)}</strong>. Saving records this cash refund and
+              reduces the net amount paid. Hand the cash to the customer separately.
+            </p>
+          )}
           {invalid && (
             <p role="alert" className="text-xs text-destructive">
               Check the discount and amount received. Neither can exceed the bill amount.
             </p>
           )}
           <button
+            type="button"
             disabled={busy || invalid || !invoice.lines.length}
-            onClick={() => onSave(true)}
+            onClick={() => onSave(true, cashRefund)}
             className="flex w-full items-center justify-between rounded-xl bg-primary px-4 py-3 text-sm font-bold text-primary-foreground disabled:opacity-40"
           >
-            {busy ? "Saving…" : revision ? "Save revisions" : "Confirm invoice"}
+            {busy && saveKind === "confirm"
+              ? "Saving…"
+              : cashRefund > 0
+                ? "Save revisions & record cash refund"
+                : revision
+                  ? "Save revisions"
+                  : "Confirm invoice"}
             <ArrowRight size={17} />
           </button>
           {!revision && (
             <button
+              type="button"
               disabled={busy || revision}
               onClick={() => onSave(false)}
               className="flex w-full items-center justify-center gap-2 rounded-xl border border-border py-3 text-sm font-bold disabled:opacity-40"
             >
               <Save size={15} />
-              Save draft
+              {busy && saveKind === "draft" ? "Saving draft…" : "Save draft"}
             </button>
           )}
         </div>

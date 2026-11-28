@@ -1,13 +1,28 @@
-import { useState } from "react";
+import { CustomerSelect } from "./CustomerSelect";
+import { useFeedback } from "@/hooks/use-feedback";
+import { useState, useEffect } from "react";
 import { readCatalog } from "@/lib/catalog";
 import { readCustomers } from "@/lib/customers";
-import { readInvoices, totals, money, type Invoice } from "@/lib/invoices";
+import { readInvoices, totals, money, available, type Invoice } from "@/lib/invoices";
 import { addDays, todayDate, readCompany } from "@/lib/company";
 import { addInvoiceItem, changeInvoiceCustomerType } from "@/lib/item-picker";
-import { saveInvoice } from "@/lib/database-client";
+import { saveInvoice, cancelOrder } from "@/lib/database-client";
 import { useAuth } from "@/hooks/use-auth";
 import { ItemPicker } from "./ItemPicker";
+import { QuickCustomerDialog } from "./QuickCustomerDialog";
+import { DocumentActions } from "./DocumentActions";
+import { invoiceDocument, loadingChecklistDocument } from "@/lib/documents";
 import { Action, Panel, SelectField, TextField, control } from "./CatalogUi";
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogCancel,
+  AlertDialogAction,
+} from "./ui/alert-dialog";
 
 export function OrderCollection() {
   const user = useAuth();
@@ -15,7 +30,23 @@ export function OrderCollection() {
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  useFeedback(error, notice);
   const [busy, setBusy] = useState(false);
+  const [addingCustomer, setAddingCustomer] = useState(false);
+  const [pickerVersion, setPickerVersion] = useState(0);
+  const [stockWarning, setStockWarning] = useState<{
+    order: Invoice;
+    save: boolean;
+    message: string;
+  } | null>(null);
+  const [cancelling, setCancelling] = useState<string | null>(null);
+  const [reason, setReason] = useState("");
+  const [emailNotice, setEmailNotice] = useState("");
+  useEffect(() => {
+    const listener = (event: Event) => setEmailNotice((event as CustomEvent<string>).detail);
+    window.addEventListener("invoice-email-notice", listener);
+    return () => window.removeEventListener("invoice-email-notice", listener);
+  }, []);
   const catalog = readCatalog();
   const customers = readCustomers();
   const records = readInvoices();
@@ -35,8 +66,23 @@ export function OrderCollection() {
       setError(exception instanceof Error ? exception.message : "Unable to update order.");
     }
   };
-  const save = async (confirm: boolean) => {
+  const save = async (confirm: boolean, allowShortage = false) => {
     if (!current || busy) return;
+    const orderedItemIds = new Set(current.lines.map((line) => line.productId));
+    const shortages = catalog.items.flatMap((item) => {
+      if (!orderedItemIds.has(item.id)) return [];
+      const required = current.lines
+        .filter((line) => line.productId === item.id)
+        .reduce((sum, line) => sum + line.quantity, 0);
+      const stock = available(item.id, records, catalog.items);
+      return required > stock
+        ? [`${item.code} — ${item.name}: available ${stock}, required ${required}.`]
+        : [];
+    });
+    if (shortages.length && !allowShortage) {
+      setStockWarning({ order: current, save: true, message: shortages.join("\n") });
+      return;
+    }
     setBusy(true);
     setError("");
     setNotice("");
@@ -60,6 +106,62 @@ export function OrderCollection() {
   };
   return (
     <div className="mx-auto max-w-4xl space-y-4">
+      {addingCustomer && current && writable && (
+        <QuickCustomerDialog
+          onClose={() => setAddingCustomer(false)}
+          onSaved={(customer) => {
+            setCurrent((order) =>
+              order
+                ? {
+                    ...order,
+                    customerId: customer.id,
+                    dueDate: addDays(order.date, customer.creditDays),
+                  }
+                : order,
+            );
+            setAddingCustomer(false);
+            setNotice(`${customer.name} added and selected.`);
+          }}
+        />
+      )}
+      <AlertDialog
+        open={!!stockWarning}
+        onOpenChange={(open) => {
+          if (!open) setStockWarning(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Insufficient stock</AlertDialogTitle>
+            <AlertDialogDescription className="max-h-60 overflow-y-auto whitespace-pre-line">
+              {stockWarning?.message}
+              {"\n\n"}You can collect this order anyway. It will remain a draft until enough stock
+              is available to confirm the invoice.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Go back</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                if (!stockWarning) return;
+                if (stockWarning.save) void save(false, true);
+                else {
+                  setCurrent(stockWarning.order);
+                  setPickerVersion((version) => version + 1);
+                }
+                setStockWarning(null);
+              }}
+            >
+              {stockWarning?.save ? "Save order anyway" : "Add to order anyway"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      {emailNotice && (
+        <p role="status" className="rounded-xl border p-3 text-sm">
+          {emailNotice}
+        </p>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-extrabold">Order Collection</h1>
@@ -110,38 +212,34 @@ export function OrderCollection() {
       {current && (
         <Panel title={`Order ${current.number}`}>
           <fieldset disabled={busy} className="space-y-4">
-            <div className="grid gap-3 sm:grid-cols-2">
-              <SelectField
-                label="Customer"
-                required
-                value={current.customerId}
-                options={customers
-                  .filter(
-                    (customer) =>
-                      customer.status === "Active" || customer.id === current.customerId,
-                  )
-                  .map((customer) => ({ value: customer.id, label: customer.name }))}
-                onChange={(id) =>
-                  setCurrent({
-                    ...current,
-                    customerId: id,
-                    dueDate: addDays(
-                      current.date,
-                      customers.find((customer) => customer.id === id)?.creditDays ?? 0,
-                    ),
-                  })
-                }
-              />
+            <div className="grid min-w-0 gap-3">
+              <div className="space-y-2">
+                <div className="space-y-1.5">
+                  <span className="text-xs font-bold">Customer *</span>
+                  <CustomerSelect
+                    customers={customers}
+                    value={current.customerId}
+                    onChange={(id) => setCurrent({
+                      ...current,
+                      customerId: id,
+                      dueDate: addDays(current.date, customers.find((customer) => customer.id === id)?.creditDays ?? 0),
+                    })}
+                  />
+                </div>
+                <Action secondary onClick={() => setAddingCustomer(true)}>
+                  Add customer
+                </Action>
+              </div>
               <SelectField
                 label="Pricing"
                 value={current.customerType ?? "Retail"}
-                options={["Retail", "Wholesale"]}
+                options={["Retail", "Wholesale", "Reseller"]}
                 onChange={(value) =>
                   run(() =>
                     setCurrent(
                       changeInvoiceCustomerType(
                         current,
-                        value as "Retail" | "Wholesale",
+                        value as "Retail" | "Wholesale" | "Reseller",
                         catalog.items,
                       ),
                     ),
@@ -181,19 +279,35 @@ export function OrderCollection() {
               entered on the invoice.
             </p>
             <ItemPicker
-              key={`${current.id}:${current.warehouse}`}
+              key={`${current.id}:${current.warehouse}:${pickerVersion}`}
               items={catalog.items}
               warehouse={current.warehouse ?? "Main Warehouse"}
               customerType={current.customerType ?? "Retail"}
-              onAdd={(item, quantity) =>
-                setCurrent(addInvoiceItem(current, item, quantity, records, catalog.items))
-              }
+              availableQuantity={(item) => available(item.id, records, catalog.items)}
+              onAdd={(item, quantity) => {
+                const next = addInvoiceItem(current, item, quantity, records, catalog.items, true);
+                const required = next.lines
+                  .filter((line) => line.productId === item.id)
+                  .reduce((sum, line) => sum + line.quantity, 0);
+                const stock = available(item.id, records, catalog.items);
+                if (required > stock) {
+                  setStockWarning({
+                    order: next,
+                    save: false,
+                    message: `${item.code} — ${item.name}: available ${stock} ${item.unit}, required ${required}.`,
+                  });
+                  return false;
+                }
+                setCurrent(next);
+                return true;
+              }}
             />
             <div className="space-y-3">
               {current.lines.map((line, index) => (
                 <div key={line.id} className="rounded-lg border p-3">
                   <strong>
-                    {index + 1}. {catalog.items.find((item) => item.id === line.productId)?.name}
+                    {index + 1}. {catalog.items.find((item) => item.id === line.productId)?.code} —{" "}
+                    {catalog.items.find((item) => item.id === line.productId)?.name}
                   </strong>
                   <div className="mt-2 flex flex-wrap items-end gap-3">
                     <div className="w-28">
@@ -228,6 +342,27 @@ export function OrderCollection() {
                       Remove
                     </Action>
                   </div>
+                  <label className="mt-3 block space-y-1.5 text-xs font-bold">
+                    Item note / design details
+                    <textarea
+                      className={`${control} min-h-20 py-2`}
+                      maxLength={500}
+                      value={line.notes ?? ""}
+                      placeholder="e.g. Design 1 - 2 pcs; Design 2 - 1 pc"
+                      onChange={(event) =>
+                        setCurrent({
+                          ...current,
+                          lines: current.lines.map((entry) =>
+                            entry.id === line.id ? { ...entry, notes: event.target.value } : entry,
+                          ),
+                        })
+                      }
+                    />
+                    <span className="block font-normal text-muted-foreground">
+                      Printed on the order and loading checklist. Set the total pieces in Quantity
+                      above.
+                    </span>
+                  </label>
                 </div>
               ))}
             </div>
@@ -270,7 +405,7 @@ export function OrderCollection() {
           placeholder="Order number or customer"
         />
       </label>
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid min-w-0 gap-3">
         {orders.map((order) => (
           <Panel key={order.id} title={order.number}>
             <p className="font-bold">
@@ -279,9 +414,94 @@ export function OrderCollection() {
             </p>
             <p className="text-sm">
               {order.date} / {order.customerType ?? "Retail"} /{" "}
-              {order.status === "Draft" ? "Awaiting confirmation" : order.status}
+              {order.status === "Draft"
+                ? "Awaiting confirmation"
+                : order.status === "Void"
+                  ? "Cancelled"
+                  : order.status}
             </p>
             <p className="font-bold">{money(totals(order).total)}</p>
+            <div className="flex min-w-0 flex-nowrap items-center gap-2 overflow-x-auto pb-1 [&>*]:shrink-0 [&_button]:whitespace-nowrap">
+            <DocumentActions
+              data={{
+                ...invoiceDocument(
+                  order,
+                  catalog,
+                  customers.find((customer) => customer.id === order.customerId),
+                ),
+                title: "Sales Order",
+                partyTitle: "CUSTOMER",
+                status: order.status === "Void" ? "Cancelled" : order.status,
+              }}
+            />
+            {order.status !== "Void" && (
+              <DocumentActions
+                data={loadingChecklistDocument(
+                  order,
+                  catalog,
+                  customers.find((customer) => customer.id === order.customerId),
+                )}
+                printLabel="Print loading checklist"
+                downloadLabel="Checklist PDF"
+              />
+            )}
+            {order.cancellation && (
+              <p className="text-sm text-muted-foreground">
+                Cancelled: {order.cancellation.reason}
+              </p>
+            )}
+            {writable &&
+              order.status !== "Void" &&
+              (cancelling === order.id ? (
+                <div className="space-y-2 py-3">
+                  <label className="block text-sm">
+                    Cancellation reason
+                    <input
+                      className={control}
+                      value={reason}
+                      maxLength={500}
+                      onChange={(event) => setReason(event.target.value)}
+                    />
+                  </label>
+                  <p className="text-sm">
+                    This keeps the order history and releases any stock committed by an unpaid
+                    confirmed order.
+                  </p>
+                  <Action
+                    disabled={busy || !reason.trim()}
+                    onClick={async () => {
+                      setBusy(true);
+                      setError("");
+                      try {
+                        await cancelOrder(order.id, reason);
+                        setCancelling(null);
+                        setCurrent(null);
+                        setNotice(`${order.number} cancelled.`);
+                      } catch (e) {
+                        setError(e instanceof Error ? e.message : "Unable to cancel order.");
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                  >
+                    Confirm cancellation
+                  </Action>
+                  <Action secondary disabled={busy} onClick={() => setCancelling(null)}>
+                    Keep order
+                  </Action>
+                </div>
+              ) : (
+                <Action
+                  secondary
+                  disabled={busy}
+                  onClick={() => {
+                    setCancelling(order.id);
+                    setReason("");
+                  }}
+                >
+                  Cancel order
+                </Action>
+              ))}
             {writable && order.status === "Draft" && !current && (
               <Action
                 secondary
@@ -294,6 +514,7 @@ export function OrderCollection() {
                 Open order
               </Action>
             )}
+            </div>
           </Panel>
         ))}
       </div>

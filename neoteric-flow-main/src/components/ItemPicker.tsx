@@ -1,7 +1,8 @@
-import { useId, useRef, useState } from "react";
+import { useFeedback } from "@/hooks/use-feedback";
+import { useEffect, useId, useRef, useState } from "react";
 import { Search } from "lucide-react";
 import type { Item } from "@/lib/catalog";
-import { searchItems, resolveTypedItem } from "@/lib/item-picker";
+import { searchItems, resolveTypedItem, invoicePrice } from "@/lib/item-picker";
 import { money } from "@/lib/invoices";
 import { Action, TextField, control } from "./CatalogUi";
 
@@ -15,9 +16,9 @@ export function ItemPicker({
 }: {
   items: Item[];
   warehouse: string;
-  onAdd: (item: Item, quantity: number) => void;
+  onAdd: (item: Item, quantity: number) => void | boolean;
   mode?: "invoice" | "receipt";
-  customerType?: "Retail" | "Wholesale";
+  customerType?: "Retail" | "Wholesale" | "Reseller";
   availableQuantity?: (item: Item) => number;
 }) {
   const [query, setQuery] = useState("");
@@ -26,11 +27,34 @@ export function ItemPicker({
   const [open, setOpen] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  useFeedback(error, notice);
   const searchRef = useRef<HTMLInputElement>(null);
+  const pickerRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    // Touch scrolling or keyboard dismissal can blur the input before a tap
+    // produces a click. Close only when interaction actually leaves the picker.
+    const closeOutside = (event: Event) => {
+      if (event.target instanceof Node && !pickerRef.current?.contains(event.target))
+        setOpen(false);
+    };
+    document.addEventListener("pointerdown", closeOutside);
+    document.addEventListener("focusin", closeOutside);
+    return () => {
+      document.removeEventListener("pointerdown", closeOutside);
+      document.removeEventListener("focusin", closeOutside);
+    };
+  }, []);
   const listId = useId();
   const matches = searchItems(items, warehouse, query);
   const visible = matches.slice(0, 20);
   const selected = matches.find((p) => p.id === selectedId);
+  const select = (item: Item) => {
+    setSelectedId(item.id);
+    setQuery(item.name);
+    setOpen(false);
+    setError("");
+    setNotice("");
+  };
   const add = (item: Item | undefined) => {
     setError("");
     setNotice("");
@@ -40,7 +64,7 @@ export function ItemPicker({
       return;
     }
     try {
-      onAdd(item, quantity);
+      if (onAdd(item, quantity) === false) return;
       setNotice(`${quantity} × ${item.name} added to the grid.`);
       setQuery("");
       setSelectedId("");
@@ -53,6 +77,7 @@ export function ItemPicker({
   };
   return (
     <section
+      ref={pickerRef}
       className="space-y-3 rounded-lg border border-primary/20 bg-muted/30 p-4"
       aria-label="Add items to grid"
     >
@@ -76,13 +101,6 @@ export function ItemPicker({
               placeholder="Type a name / code, or scan a barcode…"
               autoComplete="off"
               onFocus={() => setOpen(true)}
-              onBlur={(e) => {
-                if (
-                  !e.relatedTarget ||
-                  !e.currentTarget.parentElement?.parentElement?.contains(e.relatedTarget)
-                )
-                  setOpen(false);
-              }}
               onChange={(e) => {
                 setQuery(e.target.value);
                 setSelectedId("");
@@ -127,13 +145,15 @@ export function ItemPicker({
                   id={`${listId}-${p.id}`}
                   role="option"
                   aria-selected={selectedId === p.id}
-                  onPointerDown={(e) => e.preventDefault()}
-                  onClick={() => {
-                    setSelectedId(p.id);
-                    setOpen(false);
-                    setError("");
+                  tabIndex={0}
+                  onClick={() => select(p)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      select(p);
+                    }
                   }}
-                  className={`flex cursor-pointer items-center gap-3 border-b border-border px-3 py-2 text-sm last:border-0 ${selectedId === p.id ? "bg-primary/10" : "hover:bg-muted"}`}
+                  className={`flex min-h-14 cursor-pointer touch-pan-y items-center gap-3 border-b border-border px-3 py-2 text-sm last:border-0 ${selectedId === p.id ? "bg-primary/10" : "hover:bg-muted"}`}
                 >
                   {p.image && (
                     <img src={p.image} alt="" className="h-10 w-12 rounded object-contain" />
@@ -147,16 +167,10 @@ export function ItemPicker({
                   </div>
                   <div className="text-right text-xs">
                     <strong>
-                      {money(
-                        mode === "receipt"
-                          ? p.cost
-                          : customerType === "Wholesale"
-                            ? p.wholesale
-                            : p.price,
-                      )}
+                      {money(mode === "receipt" ? p.cost : invoicePrice(p, customerType))}
                     </strong>
                     {availableQuantity && (
-                      <p>
+                      <p className="text-[11px] text-muted-foreground">
                         {availableQuantity(p)} {p.unit} available
                       </p>
                     )}

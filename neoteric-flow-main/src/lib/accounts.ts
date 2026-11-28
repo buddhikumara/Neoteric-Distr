@@ -1,6 +1,6 @@
 import { recordStore } from "./storage.ts";
 import type { Customer } from "./customers.ts";
-import { totals, round, type Invoice } from "./invoices.ts";
+import { totals, round, stockInvoiceLines, type Invoice } from "./invoices.ts";
 import { scopedKey, todayDate, type Company } from "./company.ts";
 import type { Catalog } from "./catalog.ts";
 import { z } from "zod";
@@ -34,7 +34,7 @@ export function stockSummary(catalog: Catalog, invoices: Invoice[]) {
       .reduce((n, l) => n + l.quantity, 0);
     const sold = invoices
       .filter((i) => i.status === "Confirmed")
-      .flatMap((i) => i.lines)
+      .flatMap(stockInvoiceLines)
       .filter((l) => l.productId === item.id)
       .reduce((n, l) => n + l.quantity, 0);
     const opening = item.stock - received;

@@ -48,7 +48,59 @@ export function InvoiceItemGrid({
 }) {
   return (
     <div className="overflow-x-auto rounded-lg border border-border">
-      <table aria-label="Invoice item grid" className="w-full min-w-[800px] text-left text-sm">
+      <div className="space-y-3 p-3 md:hidden">
+        {invoice.lines.map((line, index) => (
+          <article className="space-y-3 rounded-xl border p-3" key={line.id}>
+            <ProductCell
+              item={items.find((item) => item.id === line.productId)}
+              fallback={line.productName ?? line.productId}
+            />
+            <div className="grid grid-cols-2 gap-3">
+              {(["quantity", "price", "discount"] as const).map((key) => (
+                <label className="text-xs font-bold" key={key}>
+                  {key === "price" ? "Unit price" : key === "quantity" ? "Quantity" : "Discount %"}
+                  <input
+                    className={`${control} min-h-12`}
+                    aria-label={`Mobile ${key} ${index + 1}`}
+                    type="number"
+                    inputMode={key === "quantity" ? "numeric" : "decimal"}
+                    min={key === "quantity" ? 1 : 0}
+                    max={key === "discount" ? 100 : undefined}
+                    step={key === "quantity" ? 1 : 0.01}
+                    value={Number.isNaN(line[key]) ? "" : line[key]}
+                    onChange={(event) =>
+                      onChange({
+                        ...invoice,
+                        lines: invoice.lines.map((row) =>
+                          row.id === line.id
+                            ? {
+                                ...row,
+                                [key]: event.target.value === "" ? NaN : Number(event.target.value),
+                              }
+                            : row,
+                        ),
+                      })
+                    }
+                  />
+                </label>
+              ))}
+              <p className="self-end py-3 font-bold">{money(lineTotal(line))}</p>
+            </div>
+            <Action
+              secondary
+              onClick={() =>
+                onChange({ ...invoice, lines: invoice.lines.filter((row) => row.id !== line.id) })
+              }
+            >
+              Remove item
+            </Action>
+          </article>
+        ))}
+      </div>
+      <table
+        aria-label="Invoice item grid"
+        className="hidden w-full min-w-[800px] text-left text-sm md:table"
+      >
         <thead className="bg-muted">
           <tr>
             {[

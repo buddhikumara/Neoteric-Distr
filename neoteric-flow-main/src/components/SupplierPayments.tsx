@@ -1,3 +1,4 @@
+import { useFeedback } from "@/hooks/use-feedback";
 import { useState } from "react";
 import { readCatalog, supplierReceiptBalance, supplierPaymentSchema } from "@/lib/catalog";
 import { recordSupplierPayment } from "@/lib/database-client";
@@ -17,6 +18,7 @@ export function SupplierPayments({ outstandingOnly = false }: { outstandingOnly?
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  useFeedback(error, notice);
   const catalog = readCatalog();
   const receipts = catalog.receipts.filter(
     (receipt) => receipt.status === "Posted" && (!supplier || receipt.supplierId === supplier),
@@ -58,8 +60,8 @@ export function SupplierPayments({ outstandingOnly = false }: { outstandingOnly?
         {outstandingOnly ? "Supplier Outstanding" : "Supplier Payments"}
       </h1>
       <p className="text-sm text-muted-foreground">
-        Posted GRN totals less recorded supplier payments, in LKR. Draft GRNs and balances outside
-        this system are excluded.
+        Posted GRN totals less returns and recorded supplier payments, in LKR. Negative balances are
+        supplier credits. Draft GRNs and balances outside this system are excluded.
       </p>
       <SelectField
         label="Supplier"
@@ -77,6 +79,10 @@ export function SupplierPayments({ outstandingOnly = false }: { outstandingOnly?
           [
             "Paid",
             receipts.reduce((sum, receipt) => sum + supplierReceiptBalance(receipt).paid, 0),
+          ],
+          [
+            "Returned",
+            receipts.reduce((sum, receipt) => sum + supplierReceiptBalance(receipt).returned, 0),
           ],
           [
             "Outstanding",

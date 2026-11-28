@@ -2,6 +2,7 @@ import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import {
   available,
+  cancelOrder,
   readInvoices,
   saveInvoice,
   storageKey,
@@ -24,6 +25,26 @@ Object.defineProperty(globalThis, "localStorage", {
   configurable: true,
 });
 beforeEach(() => data.clear());
+test("cancelling preserves history, releases stock and cannot be reopened or paid", () => {
+  const saved = saveInvoice(invoice({ paid: 0 }), true);
+  assert.equal(available("ITM-1001", readInvoices()), 246);
+  const cancelled = cancelOrder(saved.id, " Customer changed their mind ");
+  assert.equal(cancelled.status, "Void");
+  assert.equal(cancelled.cancellation?.reason, "Customer changed their mind");
+  assert.equal(available("ITM-1001", readInvoices()), 248);
+  assert.equal(readInvoices().length, 1);
+  assert.throws(() => saveInvoice(cancelled, true), /finalized/);
+  assert.throws(() => cancelOrder(saved.id, "Again"), /already cancelled/);
+  assert.throws(() => updateFinalized(saved.id, "payment", 1, "Cash"), /confirmed/);
+});
+test("draft cancellation and paid invoice protection", () => {
+  const draft = saveInvoice(invoice({ paid: 0 }), false);
+  assert.throws(() => cancelOrder(draft.id, " "));
+  cancelOrder(draft.id, "Duplicate order");
+  assert.equal(available("ITM-1001", readInvoices()), 248);
+  const paid = saveInvoice(invoice({ paid: 100, paymentMethod: "Cash" }), true);
+  assert.throws(() => cancelOrder(paid.id, "Cancel"), /payments/);
+});
 function invoice(patch: Partial<Invoice> = {}): Invoice {
   return {
     id: crypto.randomUUID(),
@@ -178,6 +199,56 @@ test("confirmed revisions adjust stock and preserve payments and historical cost
     /Payment cannot exceed/,
   );
   assert.equal(readInvoices()[0]?.lines[0]?.quantity, 3);
+});
+
+test("revision cash refund records the exact excess, preserves receipts and cannot be repeated", () => {
+  const original = saveInvoice(invoice({ tax: 0, paid: 4770, paymentMethod: "Cash" }), true);
+  const edit = { ...original, lines: original.lines.map((line) => ({ ...line, quantity: 1 })) };
+  assert.throws(() => reviseInvoice(edit), /Payment cannot exceed/);
+  assert.throws(() => reviseInvoice(edit, 100), /must equal/);
+  assert.equal(readInvoices()[0]!.paid, 4770);
+  const saved = reviseInvoice(edit, 2385);
+  assert.equal(saved.paid, 2385);
+  assert.equal(totals(saved).balance, 0);
+  assert.deepEqual(saved.receipts, original.receipts);
+  assert.equal(saved.revisionRefunds?.[0]?.amount, 2385);
+  assert.equal(saved.revisionRefunds?.[0]?.method, "Cash");
+  assert.equal(saved.revisionRefunds?.[0]?.previousTotal, 4770);
+  assert.equal(saved.revisionRefunds?.[0]?.revisedTotal, 2385);
+  assert.throws(() => reviseInvoice(edit, 2385), /must equal/);
+  const again = reviseInvoice({ ...saved, revisionRefunds: [] });
+  assert.deepEqual(again.revisionRefunds, saved.revisionRefunds);
+  assert.equal(readInvoices()[0]!.revisionRefunds?.length, 1);
+});
+
+test("revision refund cannot consume money reserved by a pending cheque", () => {
+  const original = saveInvoice(invoice({ tax: 0, paid: 3000, paymentMethod: "Cash" }), true);
+  recordReceipt(original.id, {
+    id: "pending-refund",
+    date: original.date,
+    amount: 500,
+    method: "Cheque",
+    reference: "refund-test",
+    bank: "Test",
+    chequeDate: original.date,
+    status: "Pending",
+  });
+  const edit = { ...original, lines: original.lines.map((line) => ({ ...line, quantity: 1 })) };
+  assert.throws(() => reviseInvoice(edit, 615), /pending cheques/);
+  assert.equal(readInvoices()[0]!.paid, 3000);
+  assert.equal(readInvoices()[0]!.revisionRefunds?.length ?? 0, 0);
+});
+
+test("explicit stock override allows negative stock and persists while default blocks shortages", () => {
+  const draft = invoice({
+    paid: 0,
+    lines: [{ id: "short", productId: "ITM-1001", quantity: 250, price: 1, discount: 0 }],
+  });
+  assert.throws(() => saveInvoice(draft, true), /Insufficient stock/);
+  const saved = saveInvoice({ ...draft, allowNegativeStock: true }, true);
+  assert.equal(available("ITM-1001", readInvoices()), -2);
+  assert.equal(readInvoices()[0]!.allowNegativeStock, true);
+  assert.throws(() => reviseInvoice({ ...saved, allowNegativeStock: false }), /Insufficient stock/);
 });
 
 test("revision can add and remove items after a credit invoice has received payments", () => {
